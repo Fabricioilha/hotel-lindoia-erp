@@ -1,4 +1,4 @@
-import { financeReceiptItems, incomeItems, incomePaymentWallet, isOyoFeeItem, payrollNet, type FinanceBalances, type FinanceData, type FinanceIncome, type FinanceIncomeItem, type FinanceMonthlySummary } from '../types/finance';
+import { expenseCategoryAllocations, financeReceiptItems, incomeItems, incomePaymentWallet, isOyoFeeItem, payrollNet, type FinanceBalances, type FinanceData, type FinanceIncome, type FinanceIncomeItem, type FinanceMonthlySummary } from '../types/finance';
 import { expensePaymentEvents, financeCents, financeMoney, financeMonthRange, paymentEventTotals, paymentsInRange, payrollPaymentEvents } from './financePayments';
 import { expenseRegistrationDate } from './cardStatements';
 
@@ -23,13 +23,34 @@ export function historicalBalancesFromSummaries(
   };
 }
 
-export function registeredExpenses(data: FinanceData): { date: string; category: string; amount: number }[] {
+export function registeredExpenses(
+  data: FinanceData,
+  options: { includePersonal?: boolean } = {},
+): { date: string; category: string; amount: number; isPersonal?: boolean }[] {
+  const includePersonal = options.includePersonal === true;
+  const expenseRows = Object.values(data.expenses)
+    .filter((expense) => !data.suppressed[expense.id])
+    .flatMap((expense) => {
+      const date = expenseRegistrationDate(data, expense);
+      return expenseCategoryAllocations(expense)
+        .filter((alloc) => includePersonal || !alloc.isPersonal)
+        .map((alloc) => ({ date, category: alloc.category, amount: alloc.amount, ...(alloc.isPersonal ? { isPersonal: true } : {}) }));
+    });
   return [
-    ...Object.values(data.expenses).filter((expense) => !data.suppressed[expense.id]).map((expense) => ({
-      date: expenseRegistrationDate(data, expense), category: expense.category, amount: expense.plannedAmount,
-    })),
+    ...expenseRows,
     ...Object.values(data.payroll).map((entry) => ({ date: entry.dueDate, category: 'Folha de pagamento', amount: payrollNet(entry) })),
   ];
+}
+
+export function personalRegisteredExpenses(data: FinanceData): { date: string; category: string; amount: number }[] {
+  return Object.values(data.expenses)
+    .filter((expense) => !data.suppressed[expense.id])
+    .flatMap((expense) => {
+      const date = expenseRegistrationDate(data, expense);
+      return expenseCategoryAllocations(expense)
+        .filter((alloc) => Boolean(alloc.isPersonal))
+        .map((alloc) => ({ date, category: alloc.category, amount: alloc.amount }));
+    });
 }
 
 export interface PrepaidIncomeEntry {

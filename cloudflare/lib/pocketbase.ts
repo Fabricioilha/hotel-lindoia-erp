@@ -9,6 +9,8 @@ export interface BackendEnv {
   POCKETBASE_URL: string;
   POCKETBASE_SUPERUSER_EMAIL: string;
   POCKETBASE_SUPERUSER_PASSWORD: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
 }
 
 function baseUrl(env: BackendEnv): string {

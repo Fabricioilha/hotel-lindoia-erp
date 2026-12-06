@@ -336,6 +336,17 @@ const upsertIncome = (txApp, entry, isSuppressed, expectedVersion) => {
   return record
 }
 
+const serializeExpenseMeta = (entry) => {
+  const meta = {}
+  if (entry.isPersonal) meta.isPersonal = true
+  if (Array.isArray(entry.categoryBreakdown) && entry.categoryBreakdown.length > 0) meta.categoryBreakdown = entry.categoryBreakdown
+  if (entry.installment && typeof entry.installment === "object") meta.installment = entry.installment
+  if (entry.invoiceId) meta.invoiceId = String(entry.invoiceId)
+  if (entry.cardId) meta.cardId = String(entry.cardId)
+  if (entry.personalDiffForStatementId) meta.personalDiffForStatementId = String(entry.personalDiffForStatementId)
+  return Object.keys(meta).length > 0 ? JSON.stringify(meta) : "null"
+}
+
 const upsertExpense = (txApp, entry, isSuppressed, expectedVersion) => {
   const collection = txApp.findCollectionByNameOrId("finance_entries")
   const entryId = String(entry.id)
@@ -386,7 +397,7 @@ const upsertExpense = (txApp, entry, isSuppressed, expectedVersion) => {
   record.set("employee_id", entry.employeeId ? String(entry.employeeId) : "")
   record.set("advance_month", entry.advanceMonth ? String(entry.advanceMonth) : "")
   record.set("note", String(entry.note || ""))
-  record.set("items_json", "null")
+  record.set("items_json", serializeExpenseMeta(entry))
   record.set("created_at", String(entry.createdAt || ""))
   record.set("updated_at", String(entry.updatedAt || ""))
   record.set("version", (currentVersion ?? 0) + 1)
@@ -573,6 +584,7 @@ const upsertCashAdjustment = (txApp, item, expectedVersion) => {
     amount_cents: toCents(item.amount),
     oyo_recom_month: "",
     note: String(item.note || ""),
+    payload: item.scope === "vault" || item.scope === "reception" ? { scope: item.scope } : null,
     created_at: String(item.createdAt || ""),
     updated_at: String(item.updatedAt || ""),
   }, expectedVersion)
@@ -937,6 +949,15 @@ const recordToExpense = (rec, paymentMap) => {
   const generatedFromIncome = rec.getString("generated_from_income")
   if (generatedFromIncome) out.generatedFromIncome = generatedFromIncome
   if (rec.getBool("operational_override")) out.operationalOverride = true
+  const meta = decodeJsonField(rec, "items_json", null)
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    if (meta.isPersonal) out.isPersonal = true
+    if (Array.isArray(meta.categoryBreakdown) && meta.categoryBreakdown.length > 0) out.categoryBreakdown = meta.categoryBreakdown
+    if (meta.installment && typeof meta.installment === "object") out.installment = meta.installment
+    if (meta.invoiceId) out.invoiceId = String(meta.invoiceId)
+    if (meta.cardId) out.cardId = String(meta.cardId)
+    if (meta.personalDiffForStatementId) out.personalDiffForStatementId = String(meta.personalDiffForStatementId)
+  }
   return out
 }
 
@@ -1003,14 +1024,19 @@ const recordToTransfer = (rec) => {
   return out
 }
 
-const recordToCashAdjustment = (rec) => ({
-  id: rec.getString("record_id"),
-  date: rec.getString("date"),
-  amount: fromCents(rec.getInt("amount_cents")),
-  note: rec.getString("note"),
-  createdAt: rec.getString("created_at"),
-  updatedAt: rec.getString("updated_at"),
-})
+const recordToCashAdjustment = (rec) => {
+  const payload = decodeJsonField(rec, "payload_json", null)
+  const out = {
+    id: rec.getString("record_id"),
+    date: rec.getString("date"),
+    amount: fromCents(rec.getInt("amount_cents")),
+    note: rec.getString("note"),
+    createdAt: rec.getString("created_at"),
+    updatedAt: rec.getString("updated_at"),
+  }
+  if (payload && (payload.scope === "vault" || payload.scope === "reception")) out.scope = payload.scope
+  return out
+}
 
 const recordToAuditEvent = (rec) => {
   const changes = decodeJsonField(rec, "changes_json", {}) || {}
@@ -1266,6 +1292,10 @@ const readNormalizedFinanceData = (app, options) => {
 
   const financeData = {
     cardStatements,
+    creditCards: configMap.creditCards || {},
+    vaultConfig: configMap.vaultConfig ?? null,
+    cashEnvelopes: configMap.cashEnvelopes || {},
+    vaultTransfers: configMap.vaultTransfers || {},
     cardFeeSchedule: configMap.cardFeeSchedule || {},
     cashAdjustments,
     incomes,
@@ -1308,6 +1338,10 @@ const readNormalizedFinancePath = (app, subPath) => {
     "expenseCategories",
     "categoryAliases",
     "cardFeeSchedule",
+    "creditCards",
+    "vaultConfig",
+    "cashEnvelopes",
+    "vaultTransfers",
     "suppressed",
     "deletions",
     "cashCollectionAcks",
@@ -1316,7 +1350,7 @@ const readNormalizedFinancePath = (app, subPath) => {
     "managerWriteLock",
   ])
   if (configKeys.has(section)) {
-    const val = getConfigValue(app, section, section === "reportDashboards" ? null : section.endsWith("Categories") ? [] : {})
+    const val = getConfigValue(app, section, (section === "reportDashboards" || section === "vaultConfig") ? null : section.endsWith("Categories") ? [] : {})
     let node = val
     for (const part of parts.slice(1)) {
       if (node === null || node === undefined || typeof node !== "object") { node = null; break }
@@ -1438,6 +1472,10 @@ const readNormalizedFinancePathWithVersion = (app, subPath) => {
     "expenseCategories",
     "categoryAliases",
     "cardFeeSchedule",
+    "creditCards",
+    "vaultConfig",
+    "cashEnvelopes",
+    "vaultTransfers",
     "suppressed",
     "deletions",
     "cashCollectionAcks",
@@ -1502,8 +1540,8 @@ const applyFinanceMutationInTx = (txApp, mutation) => {
     if (suppressedChanged) summaryDirty = true
   }
 
-  // Merge map-style config keys (deletions, cashCollectionAcks, cleaningConcernAcks, cardFeeSchedule, categoryAliases)
-  const mapConfigKeys = ["deletions", "cashCollectionAcks", "cleaningConcernAcks", "cardFeeSchedule"]
+  // Merge map-style config keys (deletions, cashCollectionAcks, cleaningConcernAcks, cardFeeSchedule, creditCards, cashEnvelopes, vaultTransfers)
+  const mapConfigKeys = ["deletions", "cashCollectionAcks", "cleaningConcernAcks", "cardFeeSchedule", "creditCards", "cashEnvelopes", "vaultTransfers"]
   for (const key of mapConfigKeys) {
     if (m[key] && typeof m[key] === "object") {
       const current = { ...(getConfigValue(txApp, key, {}) || {}) }

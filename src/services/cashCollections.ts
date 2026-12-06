@@ -8,6 +8,9 @@ export interface CashCollectionAck {
   signature: string;
   acknowledgedAt: string;
   acknowledgedBy: string;
+  amount?: number;
+  date?: string;
+  attendant?: string;
 }
 
 export function cashCollectionSignature(item: CashOut): string {
@@ -44,5 +47,8 @@ export async function acknowledgeCashCollection(item: CashOut): Promise<void> {
     signature: cashCollectionSignature(item),
     acknowledgedAt: new Date().toISOString(),
     acknowledgedBy: actor,
+    amount: Math.round(item.amount * 100) / 100,
+    date: item.date,
+    attendant: item.attendant,
   } satisfies CashCollectionAck);
 }

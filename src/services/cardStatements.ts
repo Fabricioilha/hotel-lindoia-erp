@@ -1,4 +1,12 @@
-import { isCardCategory, type CardStatement, type FinanceData, type FinanceExpense, type FinancePaymentEvent } from '../types/finance';
+import {
+  isCardCategory,
+  isPersonalExpense,
+  PERSONAL_EXPENSE_CATEGORY,
+  type CardStatement,
+  type FinanceData,
+  type FinanceExpense,
+  type FinancePaymentEvent,
+} from '../types/finance';
 import { expensePaymentEvents, financeCents, financeDateKeyFromTimestamp, isFinanceDateKey, paymentEventTotals } from './financePayments';
 
 export function cardPurchasePending(expense: FinanceExpense): number {
@@ -57,9 +65,38 @@ export function groupCardPurchases(data: FinanceData, input: {
   return saveStatement(data, statement, expenses);
 }
 
+export function cardStatementBreakdown(data: FinanceData, statement: CardStatement): {
+  hotelAmount: number;
+  personalAmount: number;
+  totalAmount: number;
+} {
+  let hotelCents = 0;
+  let personalCents = 0;
+  for (const id of Object.keys(statement.originalDueDates)) {
+    const expense = data.expenses[id];
+    if (!expense || data.suppressed[id]) continue;
+    const value = statement.payment ? financeCents(expense.plannedAmount) : financeCents(cardPurchasePending(expense));
+    if (isPersonalExpense(expense)) personalCents += value;
+    else hotelCents += value;
+  }
+  return {
+    hotelAmount: hotelCents / 100,
+    personalAmount: personalCents / 100,
+    totalAmount: (hotelCents + personalCents) / 100,
+  };
+}
+
+function isKnownRegisteredCard(data: FinanceData, cardCategory: string): boolean {
+  if (data.expenseCategories.includes(cardCategory)) return true;
+  return Object.values(data.creditCards ?? {}).some((card) => {
+    const label = card.legacyCategory || card.name;
+    return label === cardCategory || card.name === cardCategory;
+  });
+}
+
 export function scheduleCardPurchase(data: FinanceData, expense: FinanceExpense, statementId: string, stamp: string): FinanceData {
   const { purchaseDate, dueDate, cardCategory } = expense;
-  if (expense.purchaseMethod !== 'card' || !cardCategory || !isCardCategory(cardCategory) || !data.expenseCategories.includes(cardCategory)) {
+  if (expense.purchaseMethod !== 'card' || !cardCategory || (!isCardCategory(cardCategory) && !isKnownRegisteredCard(data, cardCategory)) || !isKnownRegisteredCard(data, cardCategory)) {
     throw new Error('Selecione um cartão cadastrado.');
   }
   if (!purchaseDate || !isFinanceDateKey(purchaseDate) || purchaseDate > financeDateKeyFromTimestamp(stamp)
@@ -84,16 +121,61 @@ function withEvents(expense: FinanceExpense, events: FinancePaymentEvent[], stam
   return next;
 }
 
-export function payCardStatement(data: FinanceData, id: string, payment: NonNullable<CardStatement['payment']>, stamp: string): FinanceData {
+export function payCardStatement(
+  data: FinanceData,
+  id: string,
+  payment: NonNullable<CardStatement['payment']> & { totalBillAmount?: number },
+  stamp: string,
+): FinanceData {
   const statement = data.cardStatements?.[id];
   if (!statement || statement.payment) throw new Error('Esta fatura já está paga ou foi desagrupada.');
   if (!isFinanceDateKey(payment.date) || payment.date > financeDateKeyFromTimestamp(stamp) || !['cash', 'bank'].includes(payment.wallet)) {
     throw new Error('Informe a carteira e a data efetiva do pagamento.');
   }
-  const amount = cardStatementPending(data, statement);
-  if (amount <= 0 || financeCents(amount) !== financeCents(payment.amount)) throw new Error('O saldo da fatura mudou. Confira as compras.');
+  const pendingAmount = cardStatementPending(data, statement);
+  const pendingCents = financeCents(pendingAmount);
+  const hasExplicitBill = payment.totalBillAmount !== undefined;
+  const totalBillCents = hasExplicitBill ? financeCents(payment.totalBillAmount!) : financeCents(payment.amount);
+
+  if (totalBillCents <= 0) throw new Error('Informe um valor válido maior que zero para o pagamento da fatura.');
+  if (hasExplicitBill) {
+    if (totalBillCents < pendingCents) {
+      throw new Error(
+        `O total informado da fatura (R$ ${(totalBillCents / 100).toFixed(2).replace('.', ',')}) é menor que a soma das compras lançadas (R$ ${(pendingCents / 100).toFixed(2).replace('.', ',')}). Verifique se há compra duplicada, parcela em fatura errada ou estorno.`,
+      );
+    }
+  } else if (pendingCents <= 0 || pendingCents !== totalBillCents) {
+    throw new Error('O saldo da fatura mudou. Confira as compras.');
+  }
+
   const expenses = { ...data.expenses };
-  for (const expenseId of Object.keys(statement.originalDueDates)) {
+  const originalDueDates = { ...statement.originalDueDates };
+  const personalDiffCents = totalBillCents - pendingCents;
+  if (hasExplicitBill && personalDiffCents > 0) {
+    const personalId = `card-personal-${statement.id}`;
+    const purchaseDate = statement.dueDate <= payment.date ? statement.dueDate : payment.date;
+    expenses[personalId] = {
+      id: personalId,
+      dueDate: statement.dueDate,
+      purchaseDate,
+      category: PERSONAL_EXPENSE_CATEGORY,
+      isPersonal: true,
+      personalDiffForStatementId: statement.id,
+      plannedAmount: personalDiffCents / 100,
+      paidCash: 0,
+      paidBank: 0,
+      paidOyo: 0,
+      purchaseMethod: 'card',
+      cardCategory: statement.cardCategory,
+      cardStatementId: statement.id,
+      note: 'Uso pessoal na fatura (diferença entre valor pago no extrato e compras do hotel)',
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    originalDueDates[personalId] = purchaseDate;
+  }
+
+  for (const expenseId of Object.keys(originalDueDates)) {
     const expense = expenses[expenseId];
     if (!expense || data.suppressed[expenseId] || expense.cardStatementId !== id) throw new Error('Há uma compra sem vínculo com a fatura.');
     const events = expensePaymentEvents(expense);
@@ -104,19 +186,30 @@ export function payCardStatement(data: FinanceData, id: string, payment: NonNull
     events.push({ id: 'card-statement-' + id, cardStatementId: id, date: payment.date, wallet: payment.wallet, amount: pending, dateSource: 'informed' });
     expenses[expenseId] = withEvents(expense, events, stamp);
   }
-  return saveStatement(data, { ...statement, payment: { ...payment, amount } }, expenses);
+  const cleanPayment: NonNullable<CardStatement['payment']> = {
+    date: payment.date,
+    wallet: payment.wallet,
+    amount: totalBillCents / 100,
+  };
+  return saveStatement(data, { ...statement, originalDueDates, payment: cleanPayment }, expenses);
 }
 
 export function reopenCardStatement(data: FinanceData, expected: CardStatement, stamp: string): FinanceData {
   const statement = data.cardStatements?.[expected.id];
   if (!statement?.payment || JSON.stringify(statement) !== JSON.stringify(expected)) throw new Error('A fatura foi alterada. Atualize a consulta.');
   const expenses = { ...data.expenses };
+  const originalDueDates = { ...statement.originalDueDates };
   for (const expenseId of Object.keys(statement.originalDueDates)) {
     const expense = expenses[expenseId];
     if (!expense || expense.cardStatementId !== statement.id) throw new Error('Há uma compra sem vínculo com a fatura.');
+    if (expense.personalDiffForStatementId === statement.id || expenseId === `card-personal-${statement.id}`) {
+      delete expenses[expenseId];
+      delete originalDueDates[expenseId];
+      continue;
+    }
     expenses[expenseId] = withEvents(expense, expensePaymentEvents(expense).filter((event) => event.cardStatementId !== statement.id), stamp);
   }
-  const reopened = { ...statement };
+  const reopened: CardStatement = { ...statement, originalDueDates };
   delete reopened.payment;
   return saveStatement(data, reopened, expenses);
 }

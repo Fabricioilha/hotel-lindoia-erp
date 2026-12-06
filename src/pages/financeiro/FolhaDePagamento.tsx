@@ -39,9 +39,9 @@ const exportCsv = (filename: string, rows: (string | number)[][]) => {
 };
 
 const ORIGIN_OPTIONS: { value: PaymentOrigin; label: string }[] = [
-	{ value: 'cash', label: 'Caixa físico' },
+	{ value: 'cash', label: 'Cofre' },
 	{ value: 'bank', label: 'Banco / Pix' },
-	{ value: 'split', label: 'Dividir entre caixa e banco' },
+	{ value: 'split', label: 'Dividir entre cofre e banco' },
 ];
 
 export function FolhaDePagamento() {

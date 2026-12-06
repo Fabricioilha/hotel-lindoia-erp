@@ -1,28 +1,35 @@
 import { FinanceMetric as Metric } from './FinanceMetric';
 import type { financeOverview } from '../../services/financeOverview';
+import { vaultBalancesAtDate } from '../../services/cashEnvelopes';
 import { financeDateLabel } from '../../services/financePayments';
 import { formatBRL as money } from '../../services/money';
 import { oyoClosingAt, oyoEstimatedPosition, type OyoClosingRecords } from '../../services/oyoReconciliation';
 import type { FinanceData } from '../../types/finance';
 
-export function FinanceOverviewCards({ data, overview, closings, oyoReadError }: {
-  data: FinanceData; overview: ReturnType<typeof financeOverview>; closings: OyoClosingRecords | null; oyoReadError: string;
+export function FinanceOverviewCards({ data, overview, closings, oyoReadError, onOpenEnvelopes }: {
+  data: FinanceData;
+  overview: ReturnType<typeof financeOverview>;
+  closings: OyoClosingRecords | null;
+  oyoReadError: string;
+  onOpenEnvelopes?: () => void;
 }) {
   const closing = closings && !oyoReadError ? oyoClosingAt(closings, overview.asOf) : null;
   const simulated = closing ? oyoEstimatedPosition(data, closing, overview.asOf) : null;
   const reference = closing ? `RECOM ${closing.month.split('-').reverse().join('/')}`
     : oyoReadError ? 'Consulta indisponível' : closings ? 'Sem RECOM de referência' : 'Carregando RECOM';
   const cutoff = financeDateLabel(overview.asOf);
+  const vaultSummary = vaultBalancesAtDate(data, overview.asOf, overview.asOf);
+  const pendingVaultCount = vaultSummary.pendingEnvelopesCount + vaultSummary.pendingSangriasCount;
   return <div className="finance-overview-cards" role="group" aria-label="Indicadores de recebimentos, vendas e saldos">
     <section className="finance-summary-section" aria-labelledby="overview-cash-heading">
       <h2 id="overview-cash-heading">Recebimentos e despesas</h2>
       <div className="finance-metrics">
-        <Metric label="Entrou em dinheiro" value={money(overview.incomingCash)} tone="green" detail="Recebimentos no caixa físico"
-          help="Soma os pagamentos em espécie e os repasses da OYO registrados com destino ao caixa físico no período. Depósitos entre caixa e banco são movimentos internos." />
+        <Metric label="Entrou em dinheiro" value={money(overview.incomingCash)} tone="green" detail="Recebimentos em espécie no período"
+          help="Soma os pagamentos em espécie (recepção e cofre) e os repasses da OYO em dinheiro no período. Depósitos entre cofre e banco são movimentos internos." />
         <Metric label="Entrou em cartão" value={money(overview.cardGross)} tone="blue" detail={`${money(overview.cardNet)} após taxas registradas`}
           help="Soma crédito e débito na data registrada do recebimento. A linha de baixo mostra o valor líquido após as taxas da máquina registradas. A data de crédito pode diferir no extrato." />
-        <Metric label="Total de despesas" value={money(overview.expenses)} tone="coral" detail={`${money(overview.expensesPaid)} pagos no período`}
-          help="Compras no cartão entram no total pela data da compra. As demais despesas e a folha entram pelo vencimento. Os pagamentos e compensações aparecem pela data em que ocorreram." />
+        <Metric label="Despesas do hotel" value={money(overview.expenses)} tone="coral" detail={`${money(overview.expensesPaid)} pagos no período${overview.personalTotal ? ` · Uso pessoal ${money(overview.personalTotal)}` : ''}`}
+          help="Compras no cartão entram pela data da compra; demais despesas e folha entram pelo vencimento. Retiradas e gastos marcados como Uso pessoal aparecem separados para não distorcer o custo do hotel." />
       </div>
     </section>
     <section className="finance-summary-section" aria-labelledby="overview-sales-heading">
@@ -64,9 +71,28 @@ export function FinanceOverviewCards({ data, overview, closings, oyoReadError }:
     </section>
     <section className="finance-summary-section" aria-labelledby="overview-balances-heading">
       <h2 id="overview-balances-heading">Saldos acumulados</h2>
-      <div className="finance-metrics finance-metrics-two">
-        <Metric label="Dinheiro acumulado" value={money(overview.balances.cash)} detail={`Caixa físico até ${cutoff}`} tone="gold" negative={overview.balances.cash < 0}
-          help="Saldo inicial mais entradas, menos saídas, com ajustes e transferências do caixa físico. O cálculo inclui o histórico anterior ao início do período." />
+      <div className={`finance-metrics ${vaultSummary.configured ? '' : 'finance-metrics-two'}`}>
+        <Metric
+          label="Cofre acumulado"
+          value={money(vaultSummary.configured ? vaultSummary.vault : overview.balances.cash)}
+          detail={vaultSummary.configured ? `Cofre conferido até ${cutoff}` : `Cofre até ${cutoff}${pendingVaultCount ? ` · ${pendingVaultCount} envelope(s)/sangria(s) a conferir` : ''}`}
+          tone="gold"
+          negative={(vaultSummary.configured ? vaultSummary.vault : overview.balances.cash) < 0}
+          onOpen={onOpenEnvelopes}
+          actionLabel={onOpenEnvelopes ? 'Conferir envelopes' : undefined}
+          help="Saldo guardado no Cofre sob responsabilidade da gerência, incluindo recolhimentos confirmados, pagamentos feitos pelo cofre, ajustes e depósitos no banco."
+        />
+        {vaultSummary.configured && (
+          <Metric
+            label="Recepção e envelopes"
+            value={money(vaultSummary.receptionTotal)}
+            detail={`${vaultSummary.pendingEnvelopesCount} envelope(s) (${money(vaultSummary.pendingEnvelopesCash)})${vaultSummary.pendingSangriasCount ? ` · ${vaultSummary.pendingSangriasCount} sangria(s)` : ''}`}
+            tone={pendingVaultCount > 0 ? 'coral' : 'blue'}
+            onOpen={onOpenEnvelopes}
+            actionLabel={onOpenEnvelopes ? 'Abrir conferência' : undefined}
+            help="Dinheiro ainda fora do Cofre: troco da gaveta da recepção, movimento do turno aberto e envelopes/sangrias aguardando sua conferência."
+          />
+        )}
         <Metric label="Banco acumulado" value={money(overview.balances.bank)} detail={`Carteira Banco até ${cutoff}`} tone="navy" negative={overview.balances.bank < 0}
           help="Saldo inicial mais entradas, menos saídas, com transferências da carteira Banco. O cálculo inclui o histórico anterior ao início do período e usa as datas lançadas no ERP." />
       </div>

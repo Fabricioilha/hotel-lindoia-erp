@@ -24,8 +24,68 @@ export interface CashAdjustment {
   date: string;
   amount: number;
   note: string;
+  scope?: 'vault' | 'reception';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ExpenseCategoryAllocation {
+  category: string;
+  amount: number;
+  isPersonal?: boolean;
+}
+
+export interface ExpenseInstallmentMeta {
+  groupId: string;
+  index: number;
+  total: number;
+}
+
+export interface CreditCardConfig {
+  id: string;
+  name: string;
+  bank: string;
+  holder: string;
+  closingDay: number;
+  dueDay: number;
+  mixedPersonal: boolean;
+  active?: boolean;
+  legacyCategory?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VaultConfig {
+  cutoffDate: string;
+  openingVaultBalance: number;
+  openingReceptionBalance: number;
+  updatedAt: string;
+}
+
+export interface CashEnvelopeReceipt {
+  id: string;
+  date: string;
+  attendant: string;
+  expectedCash: number;
+  countedCash: number;
+  difference: number;
+  differenceNote?: string;
+  cashOutIds: string[];
+  checkedCashOutIds?: string[];
+  confirmedAt: string;
+  confirmedBy?: string;
+  adjustmentId?: string;
+}
+
+export interface VaultTransfer {
+  id: string;
+  date: string;
+  direction: 'reception_to_vault' | 'vault_to_reception';
+  amount: number;
+  note: string;
+  sourceKind?: 'sangria' | 'envelope' | 'manual';
+  sourceId?: string;
+  createdAt: string;
 }
 
 export interface FinancePaymentEvent {
@@ -70,7 +130,13 @@ export interface FinanceExpense {
   purchaseMethod?: PurchaseMethod;
   purchaseDate?: string;
   cardCategory?: string;
+  cardId?: string;
   cardStatementId?: string;
+  isPersonal?: boolean;
+  categoryBreakdown?: ExpenseCategoryAllocation[];
+  installment?: ExpenseInstallmentMeta;
+  invoiceId?: string;
+  personalDiffForStatementId?: string;
   note: string;
   createdAt: string;
   updatedAt: string;
@@ -157,9 +223,18 @@ export interface FinanceData {
   /** Vendas operacionais pela data da venda, inclusive quando o recebimento ainda está pendente. */
   geladeiraSales?: Record<string, { date: string; amount: number }>;
   cardStatements?: Record<string, CardStatement>;
-  /** Fontes operacionais para o rateio da receita e a ocupação histórica. */
+  creditCards?: Record<string, CreditCardConfig>;
+  vaultConfig?: VaultConfig | null;
+  cashEnvelopes?: Record<string, CashEnvelopeReceipt>;
+  vaultTransfers?: Record<string, VaultTransfer>;
+  cashCollectionAcks?: Record<string, { signature: string; acknowledgedAt: string; acknowledgedBy: string; amount?: number; date?: string; attendant?: string }>;
+  /** Fontes operacionais para o rateio da receita, conferência de envelopes e ocupação histórica. */
   stays?: Record<string, import('./reception').GuestStay>;
   reservations?: Record<string, import('./housekeeping').Reservation>;
+  cashOuts?: Record<string, import('./reception').CashOut>;
+  roomCharges?: Record<string, import('./reception').RoomCharge>;
+  sales?: Record<string, import('./frigobar').FrigobarSale>;
+  movements?: Record<string, import('./inventory').StockMovement>;
   cardFeeSchedule?: Record<string, { effectiveAt: string; credit: number; debit: number }>;
   cashAdjustments?: Record<string, CashAdjustment>;
   incomes: Record<string, FinanceIncome>;
@@ -274,6 +349,7 @@ export const EXPENSE_CATEGORIES = [
 ];
 
 export const CARD_CATEGORY_PREFIX = 'Cartão';
+export const PERSONAL_EXPENSE_CATEGORY = 'Retirada / Uso pessoal';
 
 export function cardCategoryName(bank: string, holder: string) {
   return `${CARD_CATEGORY_PREFIX} ${bank.trim()} · ${holder.trim()}`;
@@ -283,8 +359,38 @@ export function isCardCategory(category: string) {
   return category.startsWith(`${CARD_CATEGORY_PREFIX} `) && category.includes(' · ');
 }
 
+export function isLegacyCardExpenseCategory(category: string) {
+  return isCardCategory(category) || category.trim().toLocaleLowerCase('pt-BR') === 'cartões';
+}
+
+export function isPersonalExpense(expense: Pick<FinanceExpense, 'category' | 'isPersonal'>) {
+  return Boolean(expense.isPersonal || expense.category === PERSONAL_EXPENSE_CATEGORY);
+}
+
+/**
+ * Returns the category allocations of an expense, respecting multi-category
+ * supplier invoice breakdowns while defaulting to 100% in `expense.category`.
+ */
+export function expenseCategoryAllocations(
+  expense: Pick<FinanceExpense, 'category' | 'plannedAmount' | 'isPersonal' | 'categoryBreakdown'>,
+): ExpenseCategoryAllocation[] {
+  const rows = (expense.categoryBreakdown ?? []).filter((item) => item && item.category && Number.isFinite(item.amount) && item.amount > 0);
+  if (rows.length > 0) {
+    return rows.map((item) => ({
+      category: item.category,
+      amount: Math.round(item.amount * 100) / 100,
+      isPersonal: Boolean(item.isPersonal || item.category === PERSONAL_EXPENSE_CATEGORY || expense.isPersonal),
+    }));
+  }
+  return [{
+    category: expense.category,
+    amount: Math.round(expense.plannedAmount * 100) / 100,
+    isPersonal: isPersonalExpense(expense),
+  }];
+}
+
 export const WALLET_LABELS: Record<FinanceWallet, string> = {
-  cash: 'Caixa físico',
+  cash: 'Cofre',
   bank: 'Banco',
   oyo: 'Pré-Pagos (Retidos - OYO)',
 };

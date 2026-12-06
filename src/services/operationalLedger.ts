@@ -150,6 +150,7 @@ export function minibarMovementFinanceEntry(movement: StockMovement): FinanceInc
 
 export function stockPurchaseExpense(movement: StockMovement): FinanceExpense | undefined {
   if (movement.type !== 'entrada') return undefined;
+  if (movement.skipFinanceExpense || movement.invoiceId) return undefined;
   const amount = cents(movement.quantity * movement.unitPrice);
   const dueDate = financeDateKeyFromTimestamp(movement.createdAt);
   if (!dueDate || !Number.isFinite(amount) || amount <= 0) return undefined;
@@ -230,7 +231,17 @@ export function withOperationalFinance(data: FinanceData, sources: OperationalFi
     if (data.suppressed[entry.id]) return;
     const saved = expenses[entry.id];
     if (!saved) expenses[entry.id] = entry;
-    else if (!saved.operationalOverride) expenses[entry.id] = { ...entry, createdAt: saved.createdAt, updatedAt: saved.updatedAt };
+    else if (!saved.operationalOverride) {
+      const breakdownTotal = (saved.categoryBreakdown ?? []).reduce((sum, item) => sum + financeCents(item.amount), 0);
+      const keepBreakdown = Boolean(saved.categoryBreakdown?.length) && breakdownTotal === financeCents(entry.plannedAmount);
+      expenses[entry.id] = {
+        ...entry,
+        ...(saved.invoiceId ? { invoiceId: saved.invoiceId } : {}),
+        ...(keepBreakdown ? { categoryBreakdown: saved.categoryBreakdown } : {}),
+        createdAt: saved.createdAt,
+        updatedAt: saved.updatedAt,
+      };
+    }
   });
   Object.keys(data.suppressed).filter((id) => data.suppressed[id]).forEach((id) => { delete incomes[id]; delete expenses[id]; });
   Object.values(incomes).forEach((entry) => {

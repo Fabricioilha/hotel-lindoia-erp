@@ -195,4 +195,119 @@ test('local Vite dev server middleware serves both GET and POST on /api/checkout
   assert.match(viteConfig, /url\.pathname !== '\/api\/checkout'/);
   assert.doesNotMatch(viteConfig, /req\.method !== 'GET'/);
   assert.match(viteConfig, /readRequestBody/);
+  assert.match(viteConfig, /\/api\/parse-invoice/);
+});
+
+const parseUrl = 'https://hotel.workers.dev/api/parse-invoice';
+const tinyPngBase64 = Buffer.from('fake-png-bytes').toString('base64');
+
+test('parse-invoice enforces POST, valid session, admin role, and payload validation', async (t) => {
+  backend(t, { role: 'viewer' });
+  assert.equal((await worker.fetch(new Request(parseUrl, { method: 'GET', headers }), env)).status, 405);
+  assert.equal((await worker.fetch(new Request(parseUrl, { method: 'POST' }), env)).status, 401);
+  // Receptionist (viewer) is blocked with 403
+  assert.equal(
+    (await worker.fetch(new Request(parseUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ mimeType: 'image/png', dataBase64: tinyPngBase64 }),
+    }), env)).status,
+    403,
+  );
+});
+
+test('parse-invoice rejects unsupported mime types and returns graceful 503 when GEMINI_API_KEY is unset', async (t) => {
+  backend(t, { role: 'admin' });
+  const badMime = await worker.fetch(new Request(parseUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mimeType: 'text/plain', dataBase64: tinyPngBase64 }),
+  }), env);
+  assert.equal(badMime.status, 400);
+
+  const missingKey = await worker.fetch(new Request(parseUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mimeType: 'image/jpeg', dataBase64: tinyPngBase64 }),
+  }), env);
+  assert.equal(missingKey.status, 503);
+  assert.match((await missingKey.json()).error, /GEMINI_API_KEY/);
+});
+
+test('parse-invoice authenticates admin, calls Gemini with header key, and normalizes Brazilian receipt fields', async (t) => {
+  let geminiCall = null;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const reqUrl = new URL(input);
+    if (reqUrl.origin === env.POCKETBASE_URL && reqUrl.pathname === '/api/hotel/me') {
+      return Response.json({ id: 'manager-1', role: 'admin' });
+    }
+    if (reqUrl.origin === 'https://generativelanguage.googleapis.com') {
+      geminiCall = { url: reqUrl.toString(), headers: new Headers(init.headers), body: JSON.parse(init.body) };
+      return Response.json({
+        candidates: [{
+          content: {
+            parts: [{
+              text: '```json\n' + JSON.stringify({
+                supplierName: 'Atacadão S.A.',
+                supplierCnpj: '75.315.333/0001-09',
+                invoiceNumber: '004921',
+                accessKey: '3526 1275 3153 3300 0109 5500 1000 0049 2110 0004 9215',
+                date: '06/12/2026',
+                totalAmount: '149,80',
+                items: [
+                  {
+                    supplierItemCode: '0192',
+                    ean: '7891000100103',
+                    name: 'CAFÉ PILÃO 500G',
+                    unit: 'PCT',
+                    quantity: '4',
+                    unitPrice: 0,
+                    totalPrice: '71,60',
+                  },
+                  {
+                    name: 'ÁGUA SANITÁRIA 5L',
+                    unit: 'GL',
+                    quantity: 2,
+                    unitPrice: 39.1,
+                    totalPrice: 78.2,
+                  },
+                ],
+                boletos: [
+                  { dueDate: '05/01/2027', amount: '149,80' },
+                ],
+                note: 'Cupom fiscal atacarejo',
+              }) + '\n```',
+            }],
+          },
+        }],
+      });
+    }
+    assert.fail(`Unexpected request ${reqUrl}`);
+  });
+
+  const response = await worker.fetch(new Request(parseUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mimeType: 'image/jpg', dataBase64: tinyPngBase64, fileName: 'cupom.jpg' }),
+  }), { ...env, GEMINI_API_KEY: 'test-gemini-secret' });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.ok(geminiCall);
+  assert.equal(geminiCall.headers.get('x-goog-api-key'), 'test-gemini-secret');
+  assert.ok(!geminiCall.url.includes('test-gemini-secret'), 'API key must not be passed in URL query string');
+  assert.equal(geminiCall.body.contents[0].parts[0].inline_data.mime_type, 'image/jpeg');
+
+  const { invoice } = await response.json();
+  assert.equal(invoice.source, 'photo_ai');
+  assert.equal(invoice.supplierName, 'Atacadão S.A.');
+  assert.equal(invoice.supplierCnpj, '75315333000109');
+  assert.equal(invoice.accessKey, '35261275315333000109550010000049211000049215');
+  assert.equal(invoice.date, '2026-12-06');
+  assert.equal(invoice.totalAmount, 149.8);
+  assert.equal(invoice.items.length, 2);
+  assert.equal(invoice.items[0].quantity, 4);
+  assert.equal(invoice.items[0].totalPrice, 71.6);
+  assert.equal(invoice.items[0].unitPrice, 17.9);
+  assert.deepEqual(invoice.boletos, [{ dueDate: '2027-01-05', amount: 149.8 }]);
 });

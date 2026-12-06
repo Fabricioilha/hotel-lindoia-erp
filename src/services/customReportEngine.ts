@@ -2,6 +2,7 @@ import type { CleaningTask } from '../types/cleaning';
 import {
   PAYMENT_METHOD_LABELS,
   WALLET_LABELS,
+  expenseCategoryAllocations,
   financeReceiptItems,
   incomePaymentWallet,
   isOyoFeeItem,
@@ -30,6 +31,7 @@ import {
   financeDateKeyFromTimestamp,
   financeDateLabel,
   payrollPaymentEvents,
+  splitCentsByExpenseCategories,
   type FinanceGranularity,
 } from './financePayments';
 import { previousReportRange, reportChange, reportOccupancy } from './financeReports';
@@ -216,7 +218,10 @@ function computeTimelineSeries(
           if (!inRange(ev.date)) continue;
           if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
           const idx = indexOf(ev.date);
-          if (idx >= 0 && idx < n) centsArr[idx] += financeCents(ev.amount);
+          if (idx < 0 || idx >= n) continue;
+          for (const slice of splitCentsByExpenseCategories(exp, financeCents(ev.amount))) {
+            if (!slice.isPersonal) centsArr[idx] += slice.cents;
+          }
         }
       }
       for (const pr of Object.values(ctx.data.payroll)) {
@@ -352,12 +357,16 @@ function computeTimelineSeries(
       if (basis === 'cash') {
         for (const exp of Object.values(ctx.data.expenses)) {
           if (ctx.data.suppressed[exp.id]) continue;
-          if (catSet && !catSet.has(normalizeText(exp.category))) continue;
           for (const ev of expensePaymentEvents(exp)) {
             if (!inRange(ev.date)) continue;
             if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
             const idx = indexOf(ev.date);
-            if (idx >= 0 && idx < n) centsArr[idx] += financeCents(ev.amount);
+            if (idx < 0 || idx >= n) continue;
+            for (const slice of splitCentsByExpenseCategories(exp, financeCents(ev.amount))) {
+              if (slice.isPersonal && (!catSet || !catSet.has(normalizeText(slice.category)))) continue;
+              if (catSet && !catSet.has(normalizeText(slice.category))) continue;
+              centsArr[idx] += slice.cents;
+            }
           }
         }
         if (!catSet || catSet.has(normalizeText('Folha de pagamento'))) {
@@ -373,11 +382,15 @@ function computeTimelineSeries(
       } else {
         for (const exp of Object.values(ctx.data.expenses)) {
           if (ctx.data.suppressed[exp.id]) continue;
-          if (catSet && !catSet.has(normalizeText(exp.category))) continue;
           const dt = expenseRegistrationDate(ctx.data, exp);
           if (!inRange(dt)) continue;
           const idx = indexOf(dt);
-          if (idx >= 0 && idx < n) centsArr[idx] += financeCents(exp.plannedAmount);
+          if (idx < 0 || idx >= n) continue;
+          for (const alloc of expenseCategoryAllocations(exp)) {
+            if (alloc.isPersonal && (!catSet || !catSet.has(normalizeText(alloc.category)))) continue;
+            if (catSet && !catSet.has(normalizeText(alloc.category))) continue;
+            centsArr[idx] += financeCents(alloc.amount);
+          }
         }
         if (!catSet || catSet.has(normalizeText('Folha de pagamento'))) {
           for (const pr of Object.values(ctx.data.payroll)) {
@@ -648,12 +661,15 @@ function computeCategoricalSeries(
     if (useCash) {
       for (const exp of Object.values(ctx.data.expenses)) {
         if (ctx.data.suppressed[exp.id]) continue;
-        if (catSet && !catSet.has(normalizeText(exp.category))) continue;
         for (const ev of expensePaymentEvents(exp)) {
           if (!inRange(ev.date)) continue;
           if (onlyOyo && ev.wallet !== 'oyo') continue;
           if (!onlyOyo && walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
-          add(exp.category, financeCents(ev.amount));
+          for (const slice of splitCentsByExpenseCategories(exp, financeCents(ev.amount))) {
+            if (slice.isPersonal && (!catSet || !catSet.has(normalizeText(slice.category)))) continue;
+            if (catSet && !catSet.has(normalizeText(slice.category))) continue;
+            add(slice.category, slice.cents);
+          }
         }
       }
       if (!onlyOyo && (!catSet || catSet.has(normalizeText('Folha de pagamento')))) {
@@ -668,10 +684,13 @@ function computeCategoricalSeries(
     } else {
       for (const exp of Object.values(ctx.data.expenses)) {
         if (ctx.data.suppressed[exp.id]) continue;
-        if (catSet && !catSet.has(normalizeText(exp.category))) continue;
         const dt = expenseRegistrationDate(ctx.data, exp);
         if (!inRange(dt)) continue;
-        add(exp.category, financeCents(exp.plannedAmount));
+        for (const alloc of expenseCategoryAllocations(exp)) {
+          if (alloc.isPersonal && (!catSet || !catSet.has(normalizeText(alloc.category)))) continue;
+          if (catSet && !catSet.has(normalizeText(alloc.category))) continue;
+          add(alloc.category, financeCents(alloc.amount));
+        }
       }
       if (!catSet || catSet.has(normalizeText('Folha de pagamento'))) {
         for (const pr of Object.values(ctx.data.payroll)) {

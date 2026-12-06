@@ -90,7 +90,7 @@ export const REPORT_METRICS: ReportMetricDefinition[] = [
     group: 'geral',
     label: 'Resultado de caixa',
     shortLabel: 'Resultado caixa',
-    description: 'Entradas em caixa e banco menos saídas, somando ajustes de caixa físico.',
+    description: 'Entradas em dinheiro e banco menos saídas, somando ajustes do cofre.',
     unit: 'currency',
     defaultColor: '#0891b2',
     supportedDimensions: ['timeline'],
@@ -121,7 +121,7 @@ export const REPORT_METRICS: ReportMetricDefinition[] = [
   {
     id: 'wallet_balance_cash',
     group: 'geral',
-    label: 'Saldo acumulado — Caixa físico',
+    label: 'Saldo acumulado — Cofre',
     shortLabel: 'Saldo caixa',
     description: 'Evolução do saldo acumulado em dinheiro ao final de cada intervalo.',
     unit: 'currency',

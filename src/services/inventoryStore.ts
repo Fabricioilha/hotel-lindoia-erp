@@ -3,7 +3,7 @@ import type { InventoryData } from '../types/inventory';
 import { withTransactionData } from './pocketbaseTransactions';
 
 export function emptyInventory(): InventoryData {
-  return { products: {}, suppliers: {}, movements: {}, assets: {} };
+  return { products: {}, suppliers: {}, movements: {}, assets: {}, invoices: {}, supplierMappings: {} };
 }
 
 export function normalizeInventory(value: unknown): InventoryData {
@@ -16,6 +16,8 @@ export function normalizeInventory(value: unknown): InventoryData {
     suppliers: data.suppliers ?? {},
     movements: data.movements ?? {},
     assets: data.assets ?? {},
+    invoices: data.invoices ?? {},
+    supplierMappings: data.supplierMappings ?? {},
     deletedOutputs: data.deletedOutputs ?? {},
   };
 }

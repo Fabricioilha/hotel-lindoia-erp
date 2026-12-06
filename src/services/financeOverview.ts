@@ -1,7 +1,7 @@
-import { financeReceiptItems, isOyoFeeItem, type FinanceData, type FinanceExpense, type FinanceIncome, type FinanceIncomeItem, type FinancePaymentMethod, type FinancePaymentEvent } from '../types/finance';
-import { balancesAtDate, registeredExpenses } from './financeAnalytics';
+import { expenseCategoryAllocations, financeReceiptItems, isOyoFeeItem, type FinanceData, type FinanceExpense, type FinanceIncome, type FinanceIncomeItem, type FinancePaymentMethod, type FinancePaymentEvent } from '../types/finance';
+import { balancesAtDate, personalRegisteredExpenses, registeredExpenses } from './financeAnalytics';
 import { expenseRegistrationDate } from './cardStatements';
-import { expensePaymentEvents, financeCents, financeDateBuckets, payrollPaymentEvents, type FinanceGranularity } from './financePayments';
+import { expensePaymentEvents, financeCents, financeDateBuckets, payrollPaymentEvents, splitCentsByExpenseCategories, type FinanceGranularity } from './financePayments';
 import { LEGACY_BREAKFAST_CATEGORIES } from '../types/reception';
 
 export type FinanceRange = { from: string; to: string };
@@ -14,10 +14,14 @@ function isI9Expense(expense: FinanceExpense) {
   return /\bi\s*9\b/i.test(`${expense.category} ${expense.note ?? ''}`);
 }
 
+function isBreakfastCategoryLabel(label: string) {
+  const category = normalizedLabel(label);
+  return category === 'cafe da manha' || LEGACY_BREAKFAST_CATEGORIES.some((item) => category === normalizedLabel(item));
+}
+
 function isBreakfastSupplyExpense(expense: FinanceExpense) {
-  const category = normalizedLabel(expense.category);
   const note = normalizedLabel(expense.note ?? '');
-  return category === 'cafe da manha' || LEGACY_BREAKFAST_CATEGORIES.some((label) => category === normalizedLabel(label))
+  return isBreakfastCategoryLabel(expense.category)
     || /cafe da manha|suprimento do cafe|insumo(s)? do cafe/.test(note);
 }
 
@@ -31,9 +35,18 @@ export function breakfastCostRows(data: FinanceData, range: FinanceRange): { dat
         .forEach((payment) => rows.push({ date: payment.date, amount: payment.amount }));
       continue;
     }
-    if (!isBreakfastSupplyExpense(expense)) continue;
     const date = expenseRegistrationDate(data, expense);
-    if (date >= range.from && date <= range.to && Number.isFinite(expense.plannedAmount)) rows.push({ date, amount: expense.plannedAmount });
+    if (date < range.from || date > range.to) continue;
+    if (expense.categoryBreakdown?.length) {
+      for (const alloc of expenseCategoryAllocations(expense)) {
+        if (!alloc.isPersonal && isBreakfastCategoryLabel(alloc.category) && Number.isFinite(alloc.amount) && alloc.amount > 0) {
+          rows.push({ date, amount: alloc.amount });
+        }
+      }
+      continue;
+    }
+    if (!isBreakfastSupplyExpense(expense)) continue;
+    if (!expense.isPersonal && Number.isFinite(expense.plannedAmount)) rows.push({ date, amount: expense.plannedAmount });
   }
   return rows;
 }
@@ -64,6 +77,7 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
   let cashRepasses = 0;
   let sentToOyo = 0;
   const paid = { cash: 0, bank: 0, oyo: 0 };
+  let personalPaidCents = 0;
   const categories = new Map<string, number>();
 
   for (const [id, sale] of Object.entries(data.geladeiraSales ?? {})) {
@@ -102,7 +116,10 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
     }
   }
 
-  function collectPayments(category: string, events: FinancePaymentEvent[]) {
+  function collectPayments(
+    entry: Pick<FinanceExpense, 'category' | 'plannedAmount' | 'isPersonal' | 'categoryBreakdown'> | string,
+    events: FinancePaymentEvent[],
+  ) {
     for (const event of events) {
       if (!inPeriod(event.date) || !Object.hasOwn(paid, event.wallet) || !Number.isFinite(event.amount)) continue;
       const day = bucket(event.date);
@@ -110,17 +127,25 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
       const amount = financeCents(event.amount);
       paid[event.wallet] += amount;
       if (event.wallet !== 'oyo') day.outgoing += amount;
-      categories.set(category, (categories.get(category) ?? 0) + amount);
+      if (typeof entry === 'string') {
+        categories.set(entry, (categories.get(entry) ?? 0) + amount);
+      } else {
+        for (const slice of splitCentsByExpenseCategories(entry, amount)) {
+          if (slice.isPersonal) personalPaidCents += slice.cents;
+          else categories.set(slice.category, (categories.get(slice.category) ?? 0) + slice.cents);
+        }
+      }
     }
   }
   for (const entry of Object.values(data.expenses)) {
     if (data.suppressed[entry.id]) continue;
-    collectPayments(entry.category, expensePaymentEvents(entry));
+    collectPayments(entry, expensePaymentEvents(entry));
   }
   for (const entry of Object.values(data.payroll)) {
     collectPayments('Folha de pagamento', payrollPaymentEvents(entry));
   }
   const plannedExpenses = registeredExpenses(data).reduce((sum, entry) => dueInPeriod(entry.date) && Number.isFinite(entry.amount) ? sum + financeCents(entry.amount) : sum, 0);
+  const personalRegistered = personalRegisteredExpenses(data).reduce((sum, entry) => dueInPeriod(entry.date) && Number.isFinite(entry.amount) ? sum + financeCents(entry.amount) : sum, 0);
   const breakfastCosts = breakfastCostRows(data, { from: range.from, to: asOf }).reduce((sum, entry) => sum + financeCents(entry.amount), 0);
 
   return {
@@ -134,7 +159,9 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
     costs: { breakfast: breakfastCosts / 100 },
     profit: { breakfast: (sales.breakfast - breakfastCosts) / 100 },
     expenses: plannedExpenses / 100,
-    expensesPaid: (paid.cash + paid.bank + paid.oyo) / 100,
+    expensesPaid: (paid.cash + paid.bank + paid.oyo - personalPaidCents) / 100,
+    personalTotal: personalRegistered / 100,
+    personalPaid: personalPaidCents / 100,
     compensated: paid.oyo / 100,
     received: (methods.cash + methods.credit + methods.debit + methods.pix + methods.bank_transfer + repasses) / 100,
     outflow: (paid.cash + paid.bank + sentToOyo) / 100,

@@ -191,7 +191,7 @@ export const CHART_DIMENSIONS: ChartDimensionMeta[] = [
   { id: 'expense_category', label: 'Por categoria de despesa', description: 'Compara gastos por categoria (limpeza, manutenção, etc.)' },
   { id: 'income_category', label: 'Por categoria de receita', description: 'Compara receitas por categoria (diária, café, taxas, etc.)' },
   { id: 'payment_method', label: 'Por forma de pagamento', description: 'Dinheiro, Pix, crédito, débito, transferência e pré-pago OYO' },
-  { id: 'wallet', label: 'Por carteira', description: 'Caixa físico, Banco e OYO' },
+  { id: 'wallet', label: 'Por carteira', description: 'Cofre, Banco e OYO' },
   { id: 'channel', label: 'Por canal de hospedagem', description: 'OYO, Balcão e Rotativo' },
   { id: 'housekeeper', label: 'Por camareira', description: 'Quartos limpos, tempo médio e conferências por profissional' },
   { id: 'fridge_product', label: 'Por produto da geladeira', description: 'Receita, CMV, lucro e unidades vendidas por item' },

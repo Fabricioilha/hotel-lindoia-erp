@@ -24,6 +24,11 @@ const DEPRECATED_INCOME_CATEGORIES = ['Rotativo cartão', 'Consumo Cartão', 'Di
 export function emptyFinance(): FinanceData {
   return {
     cardStatements: {},
+    creditCards: {},
+    vaultConfig: null,
+    cashEnvelopes: {},
+    vaultTransfers: {},
+    cashCollectionAcks: {},
     cashAdjustments: {},
     incomes: {},
     expenses: {},
@@ -68,6 +73,11 @@ function normalizeFinance(value: unknown): FinanceData {
   });
   return {
     cardStatements: data.cardStatements ?? {},
+    creditCards: data.creditCards ?? {},
+    vaultConfig: data.vaultConfig ?? null,
+    cashEnvelopes: data.cashEnvelopes ?? {},
+    vaultTransfers: data.vaultTransfers ?? {},
+    cashCollectionAcks: data.cashCollectionAcks ?? {},
     incomes,
     expenses,
     cardFeeSchedule: data.cardFeeSchedule ?? {},
@@ -89,7 +99,7 @@ function normalizeFinance(value: unknown): FinanceData {
 
 export const financeStorageMode = 'PocketBase';
 
-const FINANCE_KEYS = ['cardStatements', 'cardFeeSchedule', 'cashAdjustments', 'incomes', 'expenses', 'transfers', 'payroll', 'openingBalances', 'incomeCategories', 'expenseCategories', 'auditLog', 'suppressed', 'categoryAliases'] as const;
+const FINANCE_KEYS = ['cardStatements', 'creditCards', 'vaultConfig', 'cashEnvelopes', 'vaultTransfers', 'cashCollectionAcks', 'cardFeeSchedule', 'cashAdjustments', 'incomes', 'expenses', 'transfers', 'payroll', 'openingBalances', 'incomeCategories', 'expenseCategories', 'auditLog', 'suppressed', 'categoryAliases'] as const;
 const OPERATIONAL_PATHS = {
   stays: 'erp_geral/recepcao/stays', roomCharges: 'erp_geral/recepcao/roomCharges', cashOuts: 'erp_geral/recepcao/cashOuts',
   sales: 'erp_geral/frigobar/operations/sales', reservationCollections: 'erp_geral/reservationCollections',
@@ -124,7 +134,14 @@ function financeView(
   const view = withCardFees(merged);
   return {
     ...view,
-    ...(includeOperations ? { stays: (values.stays ?? {}) as FinanceData['stays'], reservations: (values.reservations ?? {}) as FinanceData['reservations'] } : {}),
+    ...(includeOperations ? {
+      stays: (values.stays ?? {}) as FinanceData['stays'],
+      reservations: (values.reservations ?? {}) as FinanceData['reservations'],
+      cashOuts: (values.cashOuts ?? {}) as FinanceData['cashOuts'],
+      roomCharges: (values.roomCharges ?? {}) as FinanceData['roomCharges'],
+      sales: (values.sales ?? {}) as FinanceData['sales'],
+      movements: (values.movements ?? {}) as FinanceData['movements'],
+    } : {}),
     persistedIds: { incomes: persistedIncomeIds, expenses: persistedExpenseIds },
     ...(priorPersistedIds?.length ? { priorPersistedIds } : {}),
   };
@@ -325,7 +342,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   const operationId = crypto.randomUUID();
   const occurredAt = new Date().toISOString();
   const normalizedActive = await isNormalizedFinanceActive();
-  const keys = ['cardStatements', 'cardFeeSchedule', 'cashAdjustments', 'incomes', 'expenses', 'transfers', 'payroll', 'openingBalances', 'incomeCategories', 'expenseCategories', 'suppressed', 'deletions', 'categoryAliases'] as const;
+  const keys = ['cardStatements', 'creditCards', 'vaultConfig', 'cashEnvelopes', 'vaultTransfers', 'cashCollectionAcks', 'cardFeeSchedule', 'cashAdjustments', 'incomes', 'expenses', 'transfers', 'payroll', 'openingBalances', 'incomeCategories', 'expenseCategories', 'suppressed', 'deletions', 'categoryAliases'] as const;
   const sourcePaths = Object.entries(OPERATIONAL_PATHS);
   let raw: Record<string, unknown>;
   if (normalizedActive) {
@@ -358,7 +375,18 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     const previous = current.expenses[id];
     if (JSON.stringify(entry) === JSON.stringify(previous)) return;
     if (id.startsWith('caixa-') && (raw.cashOuts as Record<string, unknown>)[id.slice('caixa-'.length)]) {
-      throw new Error('Esta despesa pertence a uma saída do plantão. Corrija a saída pelo formulário próprio para atualizar o caixa e o financeiro juntos.');
+      const stripLinkMeta = (item: typeof entry | undefined) => {
+        if (!item) return null;
+        const { invoiceId: _inv, categoryBreakdown: _cb, updatedAt: _u, operationalOverride: _o, ...rest } = item;
+        void _inv; void _cb; void _u; void _o;
+        return rest;
+      };
+      if (JSON.stringify(stripLinkMeta(entry)) !== JSON.stringify(stripLinkMeta(previous))) {
+        throw new Error('Esta despesa pertence a uma saída do plantão. Corrija a saída pelo formulário próprio para atualizar o caixa e o financeiro juntos.');
+      }
+      // Linking a supplier invoice only enriches categoryBreakdown/invoiceId; keep operationalOverride false so cashOut edits still sync.
+      next.expenses[id] = { ...entry, operationalOverride: previous?.operationalOverride };
+      return;
     }
     if (JSON.stringify(entry.payments) === JSON.stringify(previous?.payments)) {
       next.expenses[id] = withExpensePaymentTotals(previous, entry, entry.paidDate || paymentDate, operationId);
@@ -393,6 +421,13 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   };
   changedRecords('cardFeeSchedule', current.cardFeeSchedule, next.cardFeeSchedule);
   changedRecords('cardStatements', current.cardStatements, next.cardStatements);
+  changedRecords('creditCards', current.creditCards, next.creditCards);
+  changedRecords('cashEnvelopes', current.cashEnvelopes, next.cashEnvelopes);
+  changedRecords('vaultTransfers', current.vaultTransfers, next.vaultTransfers);
+  changedRecords('cashCollectionAcks', current.cashCollectionAcks, next.cashCollectionAcks);
+  if (JSON.stringify(current.vaultConfig ?? null) !== JSON.stringify(next.vaultConfig ?? null)) {
+    updates['erp_geral/financeiro/vaultConfig'] = next.vaultConfig ?? null;
+  }
   changedRecords('cashAdjustments', current.cashAdjustments, next.cashAdjustments);
   changedRecords('incomes', current.incomes, next.incomes);
   changedRecords('expenses', current.expenses, next.expenses);
@@ -484,6 +519,9 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
 
   const auditEvents = buildAuditEvents(operationId, occurredAt, [
     { entity: 'cash-adjustment', before: current.cashAdjustments ?? {}, after: next.cashAdjustments ?? {} },
+    { entity: 'cash-envelope', before: current.cashEnvelopes ?? {}, after: next.cashEnvelopes ?? {} },
+    { entity: 'vault-transfer', before: current.vaultTransfers ?? {}, after: next.vaultTransfers ?? {} },
+    { entity: 'credit-card', before: current.creditCards ?? {}, after: next.creditCards ?? {} },
     { entity: 'finance-income', before: current.incomes, after: next.incomes },
     { entity: 'finance-expense', before: current.expenses, after: next.expenses },
     { entity: 'finance-transfer', before: current.transfers, after: next.transfers },
@@ -491,8 +529,8 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     { entity: 'payroll', before: current.payroll, after: next.payroll },
     {
       entity: 'finance-settings',
-      before: { openingBalances: current.openingBalances, incomeCategories: current.incomeCategories, expenseCategories: current.expenseCategories },
-      after: { openingBalances: next.openingBalances, incomeCategories: next.incomeCategories, expenseCategories: next.expenseCategories },
+      before: { openingBalances: current.openingBalances, incomeCategories: current.incomeCategories, expenseCategories: current.expenseCategories, vaultConfig: current.vaultConfig ?? null },
+      after: { openingBalances: next.openingBalances, incomeCategories: next.incomeCategories, expenseCategories: next.expenseCategories, vaultConfig: next.vaultConfig ?? null },
     },
   ]);
   Object.entries(auditEvents).forEach(([id, event]) => {

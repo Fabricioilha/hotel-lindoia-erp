@@ -31,10 +31,13 @@ async function removeStockProduct(id: string): Promise<void> {
   await commitDeletion([`product-${id}`, ...movements.map((item) => `movement-${item.id}`)], updates);
 }
 
-export async function deleteStockMovement(id: string): Promise<void> {
+export async function deleteStockMovement(id: string, options?: { allowInvoiceMovement?: boolean }): Promise<void> {
   const snapshot = await get(ref(db, `erp_geral/estoque/movements/${id}`));
   if (!snapshot.exists()) return;
   const movement = snapshot.val() as StockMovement;
+  if (movement.invoiceId && !options?.allowInvoiceMovement) {
+    throw new Error('Esta movimentação pertence a uma Nota de compra. Estorne a nota completa na aba "Notas de compra" para manter estoque e financeiro sincronizados.');
+  }
   if (id.startsWith('saida-')) {
     const records = await get(ref(db, 'erp_geral/saidas/records'));
     const source = (Object.values(records.val() ?? {}) as OutputRecord[]).find((item) => id === `saida-${item.id}-${movement.productId}`);

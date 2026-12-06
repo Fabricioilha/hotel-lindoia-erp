@@ -64,7 +64,7 @@ export async function createAccountingWorkbook(report: MonthlyAccountingReport):
   const obligations = workbook.addWorksheet('Contas e folha');
   const adjustments = workbook.addWorksheet('Ajustes de caixa');
   const period = `${report.from.slice(8, 10)}/${report.from.slice(5, 7)}/${report.from.slice(0, 4)} a ${report.to.slice(8, 10)}/${report.to.slice(5, 7)}/${report.to.slice(0, 4)}`;
-  formatTable(adjustments, 'Ajustes históricos do caixa físico', 'Valores assinados: somam ou subtraem do saldo a partir da data informada, inclusive nos meses seguintes. Não integram receitas de vendas nem despesas operacionais.', ['Data', 'Valor do ajuste', 'Motivo', 'Referência'], report.cashAdjustments.map((item) => [excelDate(item.date), item.amount, item.note, item.id]), [16, 23, 70, 42], [2], [1]);
+  formatTable(adjustments, 'Ajustes históricos do cofre', 'Valores assinados: somam ou subtraem do saldo em dinheiro a partir da data informada, inclusive nos meses seguintes. Não integram receitas de vendas nem despesas operacionais.', ['Data', 'Valor do ajuste', 'Motivo', 'Referência'], report.cashAdjustments.map((item) => [excelDate(item.date), item.amount, item.note, item.id]), [16, 23, 70, 42], [2], [1]);
   tableTotal(adjustments, report.cashAdjustments.length, 2, report.cashAdjustments.reduce((sum, item) => sum + item.amount, 0));
   const receiptHeaders = ['Data', 'Categoria', 'Descrição do pagamento', 'Forma de pagamento', 'Carteira', 'Valor', 'Referência do registro/item', 'Observação'];
   const receiptRows = (rows: MonthlyAccountingReport['receipts']) => rows.map((row) => [excelDate(row.date), row.category, row.description, PAYMENT_METHOD_LABELS[row.method as FinancePaymentMethod], WALLET_LABELS[row.wallet], row.amount, row.reference, row.note]);

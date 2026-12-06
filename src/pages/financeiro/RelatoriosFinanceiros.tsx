@@ -564,7 +564,7 @@ export function RelatoriosFinanceiros() {
               trend={metricTrend(reportChange(revenueAmount ?? 0, previousRevenue ?? null), comparisonLabel)} />
             {cash && <FinanceMetric label="Resultado de caixa" value={money(resultAmount ?? 0)} tone="navy" icon={<ReportIcon name="result" />}
               detail="Entradas − saídas + ajustes" negative={(resultAmount ?? 0) < 0}
-              help="Diferença entre entradas e saídas de caixa e banco, acrescida dos ajustes do caixa físico."
+              help="Diferença entre entradas e saídas em dinheiro e banco, acrescida dos ajustes do cofre."
               trend={metricTrend(reportChange(resultAmount ?? 0, previousResult ?? null), comparisonLabel)} />}
             <FinanceMetric label={cash ? 'Despesas pagas' : 'Despesas registradas'} value={money(expenseAmount ?? 0)} tone="coral" icon={<ReportIcon name="expense" />}
               detail={cash ? 'Inclui compensações da OYO' : 'Compras, contas e folha do período'}

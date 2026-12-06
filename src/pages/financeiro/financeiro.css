@@ -375,6 +375,95 @@
   .payroll-split { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* ===== COFRE, ENVELOPES, CARTÕES E ANTI-DUPLICIDADE ===== */
+.finance-vault-setup {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px dashed #9fb3cb;
+  border-radius: 8px;
+  background: #f5f9ff;
+}
+.finance-envelope-card { margin-top: 10px; }
+.finance-envelope-card > summary { cursor: pointer; font-size: 0.8125rem; padding: 4px 0; }
+.finance-envelope-body { display: grid; gap: 14px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e1e8f2; }
+.finance-envelope-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.finance-envelope-stats > div {
+  padding: 10px 12px;
+  border: 1px solid #dbe4f0;
+  border-radius: 6px;
+  background: #f8fafd;
+}
+.finance-envelope-stats small { display: block; color: var(--finance-muted); font-size: 0.6875rem; font-weight: 700; }
+.finance-envelope-stats strong { display: block; margin-top: 4px; color: var(--finance-ink); font-size: 0.9375rem; }
+.finance-envelope-receipts h3 { margin: 0 0 8px; font-size: 0.8125rem; color: var(--finance-ink); }
+.finance-envelope-history { display: grid; gap: 10px; margin-top: 10px; }
+
+.finance-badge-ok, .finance-badge-personal, .finance-badge-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+.finance-badge-ok { color: #166534; background: #dcfce7; }
+.finance-badge-personal { color: #6b21a8; background: #f3e8ff; }
+.finance-badge-warn { color: #9a3412; background: #ffedd5; }
+
+.finance-scope-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--finance-border);
+  border-radius: 6px;
+  background: #f1f5fa;
+}
+.finance-scope-toggle button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--finance-muted);
+  background: transparent;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.finance-scope-toggle button.is-active { color: #fff; background: #214f7b; }
+.finance-scope-toggle button.is-personal.is-active { background: #7e22ce; }
+
+.finance-dup-warning {
+  padding: 12px 14px;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #d97706;
+  border-radius: 6px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.75rem;
+  display: grid;
+  gap: 8px;
+}
+.finance-dup-warning ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.finance-dup-warning li { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+.finance-bill-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #d6deea;
+  border-radius: 6px;
+  background: #f8fafd;
+  grid-column: 1 / -1;
+}
+.finance-bill-preview small { display: block; color: var(--finance-muted); font-size: 0.6875rem; }
+.finance-bill-preview strong { display: block; margin-top: 2px; font-size: 0.9375rem; }
+
 /* ===== DARK-GLASS (sessões autenticadas) =====
    Espelho escopado das regras claras acima para o tema escuro "Dark Glassmorphism".
    As regras são ativadas pelo tema noite em qualquer sessão autenticada. */
@@ -870,5 +959,40 @@
 }
 :where(html[data-manager-theme="dark-glass"]) .payroll-partial {
   border: 1px dashed var(--dg-border-strong);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-vault-setup,
+:where(html[data-manager-theme="dark-glass"]) .finance-envelope-stats > div,
+:where(html[data-manager-theme="dark-glass"]) .finance-bill-preview {
+  background: var(--dg-surface);
+  border-color: var(--dg-border-strong);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-envelope-body {
+  border-top-color: var(--dg-border);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-envelope-stats strong,
+:where(html[data-manager-theme="dark-glass"]) .finance-envelope-receipts h3,
+:where(html[data-manager-theme="dark-glass"]) .finance-bill-preview strong {
+  color: var(--dg-text);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-scope-toggle {
+  background: var(--dg-surface);
+  border-color: var(--dg-border-strong);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-dup-warning {
+  background: rgb(180 83 9 / 22%);
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-badge-ok {
+  color: #86efac;
+  background: rgb(22 101 52 / 30%);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-badge-personal {
+  color: #e9d5ff;
+  background: rgb(126 34 206 / 32%);
+}
+:where(html[data-manager-theme="dark-glass"]) .finance-badge-warn {
+  color: #fed7aa;
+  background: rgb(154 52 18 / 32%);
 }
 /* ===== /DARK-GLASS ===== */

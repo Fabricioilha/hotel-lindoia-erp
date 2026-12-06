@@ -458,6 +458,7 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
                     <small>{plural ? 'Total a conferir' : 'Valor a conferir'}</small>
                     <strong>{money(totalPending)}</strong>
                   </div>
+                  <Link to="/financeiro/caixa?aba=envelopes" className="manager-collection-link">Envelopes e Cofre →</Link>
                   <Link to="/conferir-caixa" className="manager-collection-link">Conferir caixa →</Link>
                 </div>
               </div>

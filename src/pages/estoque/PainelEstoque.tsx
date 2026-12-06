@@ -5,8 +5,11 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { SidebarSlotContext } from '../../components/layout/sidebarSlot';
 import { subscribeInventory, updateInventory } from '../../services/inventoryStore';
-import { subscribeExpenseCategories } from '../../services/financeStore';
-import { isCardCategory } from '../../types/finance';
+import { emptyFinance, subscribeExpenseCategories, subscribeFinance } from '../../services/financeStore';
+import { isCardCategory, type FinanceData } from '../../types/finance';
+import { cardDisplayCategory, listAllCreditCards } from '../../services/creditCards';
+import { deletePurchaseInvoice } from '../../services/purchaseInvoices';
+import { PurchaseInvoiceModal } from '../../components/inventory/PurchaseInvoiceModal';
 import { mergeProductRegistration, recordInventoryMovement } from '../../services/inventoryOperations';
 import { DateInput } from '../../components/ui/DateInput';
 import { useMinibarFinanceSync } from '../../services/minibarFinanceSync';
@@ -23,6 +26,7 @@ import {
   type MinibarPaymentMethod,
   type MinibarSettlement,
   type MovementType,
+  type PurchaseInvoice,
   type StockCategory,
   type StockCategoryRecord,
   type StockMovement,
@@ -32,8 +36,8 @@ import {
 } from '../../types/inventory';
 import './estoque.css';
 
-type View = 'resumo' | 'produtos' | 'movimentacoes' | 'fornecedores' | 'patrimonio';
-type Modal = 'produto' | 'movimento' | 'fornecedor' | 'patrimonio' | 'checkout' | 'categorias' | null;
+type View = 'resumo' | 'produtos' | 'notas' | 'movimentacoes' | 'fornecedores' | 'patrimonio';
+type Modal = 'produto' | 'movimento' | 'nota' | 'fornecedor' | 'patrimonio' | 'checkout' | 'categorias' | null;
 
 const emptyData: InventoryData = { products: {}, suppliers: {}, movements: {}, assets: {} };
 const newId = () => crypto.randomUUID();
@@ -132,19 +136,43 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
   useMinibarFinanceSync(data, setStorageError);
 
   const [cards, setCards] = useState<string[]>([]);
+  const [financeData, setFinanceData] = useState<FinanceData>(emptyFinance());
+  const [invoiceCashOutId, setInvoiceCashOutId] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (!canViewFinancials) return;
     return subscribeExpenseCategories((categories) => setCards(categories.filter(isCardCategory)),
       (cause) => setStorageError(`Não foi possível carregar os cartões: ${cause.message}`));
   }, [canViewFinancials]);
   useEffect(() => {
+    if (!canViewFinancials) return;
+    return subscribeFinance(
+      (next) => {
+        setFinanceData(next);
+        const allCards = listAllCreditCards(next).map(cardDisplayCategory);
+        if (allCards.length > 0) setCards(allCards);
+      },
+      () => undefined,
+      { includeAudit: false },
+    );
+  }, [canViewFinancials]);
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const productId = params.get('produto');
+    const linkCashOut = params.get('vincularSaida');
     let openedEntry = false;
+    let openedInvoice = false;
     return subscribeInventory((next) => {
       setData(next);
       setLoading(false);
       setStorageError('');
+      if (!openedInvoice && linkCashOut && canViewFinancials) {
+        openedInvoice = true;
+        setView('notas');
+        setInvoiceCashOutId(linkCashOut);
+        setModal('nota');
+        window.history.replaceState(window.history.state, '', window.location.pathname);
+        return;
+      }
       if (openedEntry || params.get('movimento') !== 'entrada' || !productId || !next.products[productId]) return;
       openedEntry = true;
       setView('produtos');
@@ -158,7 +186,7 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
       setStorageError(error.message);
       setLoading(false);
     });
-  }, []);
+  }, [canViewFinancials]);
 
   // Keep the operational sale records available in the movement history as well as
   // in the period totals. Both views follow the same selected date range.
@@ -173,6 +201,7 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
     ? { ...product, locationQuantities: { ...product.locationQuantities, 'Geladeira - Recepção': Number(frigobar.stock[product.id] ?? product.locationQuantities['Geladeira - Recepção'] ?? 0) } }
     : product).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')), [data.products, frigobar.stock]);
   const movements = useMemo(() => Object.values(data.movements).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [data.movements]);
+  const invoices = useMemo(() => Object.values(data.invoices ?? {}).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)), [data.invoices]);
   const suppliers = useMemo(() => Object.values(data.suppliers).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')), [data.suppliers]);
   const assets = useMemo(() => Object.values(data.assets).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')), [data.assets]);
   const lowStock = products.filter((product) => {
@@ -518,9 +547,31 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
     }, 'Fornecedor removido; produtos preservados.');
   }
 
+  function openInvoiceModal(cashOutId?: string) {
+    setStorageError('');
+    setInvoiceCashOutId(cashOutId);
+    setModal('nota');
+  }
+
+  async function removeInvoice(invoice: PurchaseInvoice) {
+    if (!window.confirm(`Estornar a nota de ${invoice.supplierName} (${money(invoice.totalAmount)})? As quantidades voltarão ao saldo anterior e as despesas criadas por esta nota serão removidas (saídas do plantonista vinculadas são preservadas).`)) return;
+    setSaving(true);
+    setStorageError('');
+    try {
+      await deletePurchaseInvoice(invoice);
+      setNotice('Nota estornada; estoque e financeiro atualizados.');
+      window.setTimeout(() => setNotice(''), 4000);
+    } catch (cause) {
+      setStorageError(cause instanceof Error ? cause.message : 'Não foi possível estornar a nota.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const title: Record<View, string> = {
     resumo: 'Visão geral',
     produtos: 'Produtos',
+    notas: 'Notas de compra',
     movimentacoes: 'Movimentações',
     fornecedores: 'Fornecedores',
     patrimonio: 'Patrimônio',
@@ -535,6 +586,7 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
           {([
             ['resumo', 'Visão geral'],
             ['produtos', 'Produtos'],
+            ...(canViewFinancials ? [['notas', 'Notas de compra'] as [View, string]] : []),
             ['movimentacoes', 'Movimentações'],
             ['fornecedores', 'Fornecedores'],
             ['patrimonio', 'Patrimônio'],
@@ -574,11 +626,12 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
               <p className="page-description">Produtos, saldos por local e patrimônio do hotel.</p>
             </div>
             <div className="heading-actions">
-              {view === 'produtos' && <><button className="button button-soft" onClick={() => exportCsv(`produtos-estoque-${new Date().toISOString().slice(0, 10)}.csv`, [['Produto', 'Código', 'Categoria', 'Unidade', 'Saldo', 'Estoque mínimo', ...(canViewFinancials ? ['Custo unitário'] : []), 'Locais', 'Validade'], ...products.map((product) => [product.name, product.sku, categoryName(product.category), product.unit, quantityOf(product), product.minimumQuantity, ...(canViewFinancials ? [product.cost] : []), Object.entries(product.locationQuantities).map(([location, quantity]) => `${location}: ${quantity}`).join(' | '), product.expiresAt])])}>Exportar CSV</button><button className="button button-primary" onClick={() => openProduct()}>+ Novo produto</button></>}
-              {view === 'movimentacoes' && <><button className="button button-soft" onClick={() => setView('resumo')}>← Voltar ao painel do Estoque</button><button className="button button-soft" onClick={() => exportCsv(`movimentacoes-estoque-${new Date().toISOString().slice(0, 10)}.csv`, [['Data', 'Movimento', 'Produto', 'Categoria', 'Quantidade', 'Unidade', 'Origem', 'Destino', 'Quarto', 'Hóspede', 'Cobrança', 'Pagamento', 'Recebido em', 'Recebido por', 'Observação', 'Responsável'], ...movements.map((movement) => [movement.createdAt, movementName(movement.type), movement.productName, categoryName(movement.category), movement.quantity, movement.unit, movement.fromLocation, movement.toLocation, movement.roomNumber ?? '', movement.guestName ?? '', movement.settlement ?? '', movement.paymentMethod ?? '', movement.settledAt ?? '', movement.settledBy ?? '', movement.note, movement.actor])])}>Exportar CSV</button><button className="button button-primary" onClick={() => openMovement()} disabled={!products.length}>+ Registrar movimento</button></>}
+              {view === 'produtos' && <><button className="button button-soft" onClick={() => exportCsv(`produtos-estoque-${new Date().toISOString().slice(0, 10)}.csv`, [['Produto', 'Código', 'Categoria', 'Unidade', 'Saldo', 'Estoque mínimo', ...(canViewFinancials ? ['Custo unitário'] : []), 'Locais', 'Validade'], ...products.map((product) => [product.name, product.sku, categoryName(product.category), product.unit, quantityOf(product), product.minimumQuantity, ...(canViewFinancials ? [product.cost] : []), Object.entries(product.locationQuantities).map(([location, quantity]) => `${location}: ${quantity}`).join(' | '), product.expiresAt])])}>Exportar CSV</button>{canViewFinancials && <button className="button button-soft" onClick={() => openInvoiceModal()}>+ Nova nota / compra</button>}<button className="button button-primary" onClick={() => openProduct()}>+ Novo produto</button></>}
+              {view === 'notas' && canViewFinancials && <button className="button button-primary" onClick={() => openInvoiceModal()}>+ Nova nota / compra</button>}
+              {view === 'movimentacoes' && <><button className="button button-soft" onClick={() => setView('resumo')}>← Voltar ao painel do Estoque</button><button className="button button-soft" onClick={() => exportCsv(`movimentacoes-estoque-${new Date().toISOString().slice(0, 10)}.csv`, [['Data', 'Movimento', 'Produto', 'Categoria', 'Quantidade', 'Unidade', 'Origem', 'Destino', 'Quarto', 'Hóspede', 'Cobrança', 'Pagamento', 'Recebido em', 'Recebido por', 'Observação', 'Responsável'], ...movements.map((movement) => [movement.createdAt, movementName(movement.type), movement.productName, categoryName(movement.category), movement.quantity, movement.unit, movement.fromLocation, movement.toLocation, movement.roomNumber ?? '', movement.guestName ?? '', movement.settlement ?? '', movement.paymentMethod ?? '', movement.settledAt ?? '', movement.settledBy ?? '', movement.note, movement.actor])])}>Exportar CSV</button>{canViewFinancials && <button className="button button-soft" onClick={() => openInvoiceModal()}>+ Nova nota / compra</button>}<button className="button button-primary" onClick={() => openMovement()} disabled={!products.length}>+ Registrar movimento</button></>}
               {view === 'fornecedores' && <button className="button button-primary" onClick={() => openSupplier()}>+ Novo fornecedor</button>}
               {view === 'patrimonio' && <button className="button button-primary" onClick={() => openAsset()}>+ Cadastrar bem</button>}
-              {view === 'resumo' && <button className="button button-primary" onClick={() => openProduct()}>+ Novo produto</button>}
+              {view === 'resumo' && <>{canViewFinancials && <button className="button button-soft" onClick={() => openInvoiceModal()}>+ Nova nota / compra</button>}<button className="button button-primary" onClick={() => openProduct()}>+ Novo produto</button></>}
             </div>
           </section>
 
@@ -633,6 +686,9 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
                   canViewFinancials={canViewFinancials}
                 />
               )}
+              {view === 'notas' && canViewFinancials && (
+                <InvoicesView invoices={invoices} saving={saving} onNew={() => openInvoiceModal()} onRemove={(inv) => void removeInvoice(inv)} />
+              )}
               {view === 'movimentacoes' && <MovementsView movements={movements} sales={Object.values(frigobar.sales).sort((a, b) => b.createdAt.localeCompare(a.createdAt))} canViewFinancials={canViewFinancials} onDeleteSale={deleteOperationalSale} onDelete={(movement) => {
                 const question = movement.id.startsWith('saida-') ? 'Excluir a saída para uso interno associada, incluindo os outros itens dessa saída? As quantidades voltam ao estoque.' : `Excluir esta movimentação de ${movement.productName}? O efeito sobre o estoque e os valores financeiros vinculados será desfeito.`;
                 if (!window.confirm(question)) return;
@@ -651,8 +707,23 @@ export function PainelEstoque({ actor = 'Equipe', canViewFinancials = true }: { 
 
       {modal && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
-          <section className={`stock-modal${modal === 'checkout' ? ' stock-checkout-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="stock-modal-title">
-            {storageError && modal !== 'categorias' && <div className="notice notice-error stock-modal-error" role="alert">{storageError}</div>}
+          <section className={`stock-modal${modal === 'checkout' ? ' stock-checkout-modal' : ''}${modal === 'nota' ? ' stock-invoice-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="stock-modal-title">
+            {storageError && modal !== 'categorias' && modal !== 'nota' && <div className="notice notice-error stock-modal-error" role="alert">{storageError}</div>}
+            {modal === 'nota' && canViewFinancials && (
+              <PurchaseInvoiceModal
+                inventory={data}
+                finance={financeData}
+                actor={actor}
+                initialCashOutId={invoiceCashOutId}
+                onClose={() => { setModal(null); setInvoiceCashOutId(undefined); }}
+                onSaved={(message) => {
+                  setModal(null);
+                  setInvoiceCashOutId(undefined);
+                  setNotice(message);
+                  window.setTimeout(() => setNotice(''), 5000);
+                }}
+              />
+            )}
             {modal === 'produto' && <ProductForm product={data.products[editingId]} suppliers={suppliers} saving={saving} canViewFinancials={canViewFinancials} onClose={() => setModal(null)} onSubmit={saveProduct} />}
             {modal === 'categorias' && <CategoriesManager categories={customCategoriesOf(data)} usage={products.reduce<Record<string, number>>((all, product) => ({ ...all, [product.category]: (all[product.category] ?? 0) + 1 }), {})} saving={saving} error={storageError} onClose={() => setModal(null)} onAdd={(name) => void changeCategories((list) => [...list, { id: newId(), name }], 'Categoria criada.')} onRename={(id, name) => void changeCategories((list) => list.map((item) => item.id === id ? { ...item, name } : item), 'Categoria atualizada.')} onRemove={removeCategory} />}
             {modal === 'fornecedor' && <SupplierForm supplier={data.suppliers[editingId]} saving={saving} onClose={() => setModal(null)} onSubmit={saveSupplier} />}
@@ -876,6 +947,92 @@ function MovementTable({ movements, onCheckout, onDelete, canViewFinancials = tr
   </tbody></table></div>;
 }
 
+function InvoicesView({ invoices, saving, onNew, onRemove }: { invoices: PurchaseInvoice[]; saving: boolean; onNew: () => void; onRemove: (invoice: PurchaseInvoice) => void }) {
+  const payLabels: Record<string, string> = {
+    pix_bank: 'Pix / Banco',
+    cofre: 'Cofre',
+    boleto: 'Boleto',
+    card: 'Cartão',
+    attendant_cash_out: 'Caixa do plantonista (vinculado)',
+    existing_expense: 'Despesa vinculada',
+  };
+  return (
+    <section className="panel table-panel">
+      <div className="panel-heading movement-heading">
+        <div>
+          <h2>Notas e compras de fornecedores</h2>
+          <p>Cada nota agrupa vários produtos, calcula o custo unitário real com fator de conversão e integra com o Financeiro sem duplicar despesas.</p>
+        </div>
+        <span className="record-count">{invoices.length} nota(s)</span>
+      </div>
+      {invoices.length === 0 ? (
+        <EmptyState
+          title="Nenhuma nota cadastrada ainda"
+          detail="Lance sua primeira nota por foto/PDF do WhatsApp, XML ou digitação rápida multi-itens."
+          action="+ Nova nota / compra"
+          onAction={onNew}
+        />
+      ) : (
+        <div className="table-scroll">
+          <table className="data-table movement-table">
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Fornecedor / NF</th>
+                <th>Itens</th>
+                <th>Pagamento</th>
+                <th>Total</th>
+                <th>Ação</th>
+              </tr>
+            </thead>
+            <tbody>
+              {invoices.map((inv) => (
+                <tr key={inv.id}>
+                  <td className="date-cell">{inv.date.split('-').reverse().join('/')}</td>
+                  <td>
+                    <strong>{inv.supplierName}</strong>
+                    <small className="sub-cell">
+                      {[inv.invoiceNumber ? `NF ${inv.invoiceNumber}` : '', inv.source === 'xml' ? 'XML' : inv.source === 'photo_ai' ? 'Foto/PDF' : 'Manual', inv.note].filter(Boolean).join(' · ')}
+                    </small>
+                  </td>
+                  <td>
+                    {inv.items.slice(0, 3).map((item) => (
+                      <span key={item.id} className="product-line">
+                        {item.isPersonal ? '[Pessoal] ' : `${item.stockQuantity} ${item.stockUnit} × `}
+                        <strong>{item.productName}</strong>
+                        <small className="sub-cell">{item.financeCategory} · {money(item.totalPrice)}</small>
+                      </span>
+                    ))}
+                    {inv.items.length > 3 && <small className="sub-cell">+ {inv.items.length - 3} item(ns)</small>}
+                  </td>
+                  <td>
+                    {inv.payments.map((pay) => (
+                      <span key={pay.id} className="product-line">
+                        {payLabels[pay.kind] ?? pay.kind}
+                        {pay.cardCategory ? ` (${pay.cardCategory}${pay.installments && pay.installments > 1 ? ` ${pay.installments}×` : ''})` : ''}
+                        <small className="sub-cell">{money(pay.amount)}</small>
+                      </span>
+                    ))}
+                  </td>
+                  <td>
+                    <strong>{money(inv.totalAmount)}</strong>
+                    {inv.personalAmount > 0 && <small className="sub-cell">Pessoal: {money(inv.personalAmount)}</small>}
+                  </td>
+                  <td>
+                    <button type="button" className="button button-plain delete-action" disabled={saving} onClick={() => onRemove(inv)}>
+                      Estornar
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function SuppliersView({ suppliers, onEdit, onRemove }: { suppliers: StockSupplier[]; onEdit: (supplier?: StockSupplier) => void; onRemove: (supplier: StockSupplier) => void }) {
   return <section className="panel table-panel"><div className="panel-heading movement-heading"><div><h2>Cadastro de fornecedores</h2><p>Contatos vinculados às compras do hotel</p></div><span className="record-count">{suppliers.length} cadastrados</span></div>{suppliers.length === 0 ? <EmptyState title="Nenhum fornecedor cadastrado" detail="Mantenha os contatos de compra organizados junto ao estoque." action="Adicionar fornecedor" onAction={() => onEdit()} /> : <div className="table-scroll"><table className="data-table"><thead><tr><th>Fornecedor</th><th>Contato</th><th>Telefone</th><th>E-mail</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>{suppliers.map((supplier) => <tr key={supplier.id}><td><strong>{supplier.name}</strong>{supplier.notes && <small className="sub-cell">{supplier.notes}</small>}</td><td>{supplier.contact || '—'}</td><td>{supplier.phone || '—'}</td><td>{supplier.email || '—'}</td><td><div className="row-actions"><button onClick={() => onEdit(supplier)}>Editar</button><button onClick={() => onRemove(supplier)}>Remover</button></div></td></tr>)}</tbody></table></div>}</section>;
 }
@@ -979,7 +1136,7 @@ function MovementForm({
     <label className="form-field"><span>{isCount ? 'Quantidade contada *' : 'Quantidade *'} {product && `(${product.unit})`}</span><input name="quantity" type="number" min="0" step="any" required defaultValue="" placeholder={isCount ? 'Saldo físico' : '0'} /></label>
     {isInbound && canViewFinancials && <>
       <label className="form-field"><span>Preço de entrada / unidade (R$)</span><input key={product?.id} name="entryUnitPrice" type="number" min="0" step="0.01" defaultValue={product?.cost ?? 0} /></label>
-      <label className="form-field"><span>Pagamento da compra</span><select name="entryPayment" value={entryPayment} onChange={(event) => setEntryPayment(event.target.value)}><option value="pendente">A pagar (pendente)</option><option value="caixa">Pago em dinheiro (caixa)</option><option value="banco">Pago pelo banco / Pix</option><option value="cartao">Cartão (debita ao pagar o cartão)</option></select></label>
+      <label className="form-field"><span>Pagamento da compra</span><select name="entryPayment" value={entryPayment} onChange={(event) => setEntryPayment(event.target.value)}><option value="pendente">A pagar (pendente)</option><option value="caixa">Pago em dinheiro (Cofre)</option><option value="banco">Pago pelo banco / Pix</option><option value="cartao">Cartão (debita ao pagar o cartão)</option></select></label>
       {entryPayment === 'cartao' && <label className="form-field"><span>Cartão *</span><select name="entryCard" required defaultValue=""><option value="" disabled>{cards.length ? 'Selecione o cartão' : 'Nenhum cartão cadastrado'}</option>{cards.map((card) => <option key={card} value={card}>{card}</option>)}</select></label>}
       <p className="form-hint form-wide">A compra será lançada como despesa "Estoque" no Financeiro e o preço de entrada do produto será atualizado.</p>
     </>}

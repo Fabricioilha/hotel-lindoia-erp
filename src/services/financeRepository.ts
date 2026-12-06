@@ -3,6 +3,8 @@ import type { AuditEvent } from '../types/audit';
 import type {
   CardStatement,
   CashAdjustment,
+  CashEnvelopeReceipt,
+  CreditCardConfig,
   FinanceData,
   FinanceExpense,
   FinanceIncome,
@@ -10,6 +12,8 @@ import type {
   FinancePaymentEvent,
   FinanceTransfer,
   PayrollEntry,
+  VaultConfig,
+  VaultTransfer,
 } from '../types/finance';
 
 export interface FinanceSystemMeta {
@@ -25,7 +29,6 @@ export interface FinanceSystemMeta {
 export interface FinanceSnapshotResponse {
   data: FinanceData & {
     oyoReconciliations?: Record<string, unknown>;
-    cashCollectionAcks?: Record<string, unknown>;
     cleaningConcernAcks?: Record<string, unknown>;
   };
   summaries: Record<string, FinanceMonthlySummary>;
@@ -47,10 +50,14 @@ export interface FinanceMutationPayload {
   cashCollectionAcks?: Record<string, unknown | null>;
   cleaningConcernAcks?: Record<string, unknown | null>;
   cardFeeSchedule?: Record<string, { effectiveAt: string; credit: number; debit: number } | null>;
+  creditCards?: Record<string, CreditCardConfig | null>;
+  cashEnvelopes?: Record<string, CashEnvelopeReceipt | null>;
+  vaultTransfers?: Record<string, VaultTransfer | null>;
   config?: {
     openingBalances?: FinanceData['openingBalances'];
     incomeCategories?: string[];
     expenseCategories?: string[];
+    vaultConfig?: VaultConfig | null;
     categoryAliases?: {
       income?: Record<string, string | null>;
       expense?: Record<string, string | null>;
@@ -189,6 +196,14 @@ export function translatePathsToFinanceMutation(
       ensureMap('cleaningConcernAcks')[key] = value;
     } else if (section === 'cardFeeSchedule' && key) {
       ensureMap('cardFeeSchedule')[key] = value as { effectiveAt: string; credit: number; debit: number } | null;
+    } else if (section === 'creditCards' && key) {
+      ensureMap('creditCards')[key] = value as CreditCardConfig | null;
+    } else if (section === 'cashEnvelopes' && key) {
+      ensureMap('cashEnvelopes')[key] = value as CashEnvelopeReceipt | null;
+    } else if (section === 'vaultTransfers' && key) {
+      ensureMap('vaultTransfers')[key] = value as VaultTransfer | null;
+    } else if (section === 'vaultConfig') {
+      financeMutation.config = { ...(financeMutation.config ?? {}), vaultConfig: (value ?? null) as VaultConfig | null };
     } else if (section === 'auditLog' && key) {
       ensureMap('auditLog')[key] = value as AuditEvent | null;
     } else if (section === 'openingBalances') {
@@ -381,6 +396,19 @@ function pbRecordToExpense(rec: Record<string, unknown>, existingPayments?: Reco
   if (rec.advance_month) out.advanceMonth = String(rec.advance_month);
   if (rec.generated_from_income) out.generatedFromIncome = String(rec.generated_from_income);
   if (rec.operational_override) out.operationalOverride = true;
+  const meta = parseJsonField<Record<string, unknown> | null>(rec.items_json, null);
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    if (meta.isPersonal) out.isPersonal = true;
+    if (Array.isArray(meta.categoryBreakdown) && meta.categoryBreakdown.length > 0) {
+      out.categoryBreakdown = meta.categoryBreakdown as FinanceExpense['categoryBreakdown'];
+    }
+    if (meta.installment && typeof meta.installment === 'object') {
+      out.installment = meta.installment as FinanceExpense['installment'];
+    }
+    if (meta.invoiceId) out.invoiceId = String(meta.invoiceId);
+    if (meta.cardId) out.cardId = String(meta.cardId);
+    if (meta.personalDiffForStatementId) out.personalDiffForStatementId = String(meta.personalDiffForStatementId);
+  }
   return out;
 }
 
@@ -481,6 +509,10 @@ export function subscribeNormalizedFinance(
           incomes: { ...state.data.incomes },
           expenses: { ...state.data.expenses },
           cardStatements: { ...(state.data.cardStatements ?? {}) },
+          creditCards: { ...(state.data.creditCards ?? {}) },
+          vaultConfig: state.data.vaultConfig ?? null,
+          cashEnvelopes: { ...(state.data.cashEnvelopes ?? {}) },
+          vaultTransfers: { ...(state.data.vaultTransfers ?? {}) },
           transfers: { ...state.data.transfers },
           payroll: { ...state.data.payroll },
           cashAdjustments: { ...(state.data.cashAdjustments ?? {}) },
@@ -587,11 +619,13 @@ export function subscribeNormalizedFinance(
         const map = (state.data.cashAdjustments ??= {});
         if (action === 'delete') delete map[id];
         else if (inRange(String(rec.date))) {
+          const payload = parseJsonField<{ scope?: 'vault' | 'reception' } | null>(rec.payload_json, null);
           map[id] = {
             id,
             date: String(rec.date),
             amount: fromCents(rec.amount_cents),
             note: String(rec.note ?? ''),
+            ...(payload?.scope === 'vault' || payload?.scope === 'reception' ? { scope: payload.scope } : {}),
             createdAt: String(rec.created_at ?? ''),
             updatedAt: String(rec.updated_at ?? ''),
           };
@@ -621,9 +655,13 @@ export function subscribeNormalizedFinance(
       else if (key === 'expenseCategories' && Array.isArray(val)) state.data.expenseCategories = val as string[];
       else if (key === 'categoryAliases' && val) state.data.categoryAliases = val as FinanceData['categoryAliases'];
       else if (key === 'cardFeeSchedule' && val) state.data.cardFeeSchedule = val as FinanceData['cardFeeSchedule'];
+      else if (key === 'creditCards' && val) state.data.creditCards = val as FinanceData['creditCards'];
+      else if (key === 'vaultConfig') state.data.vaultConfig = (val ?? null) as FinanceData['vaultConfig'];
+      else if (key === 'cashEnvelopes' && val) state.data.cashEnvelopes = val as FinanceData['cashEnvelopes'];
+      else if (key === 'vaultTransfers' && val) state.data.vaultTransfers = val as FinanceData['vaultTransfers'];
       else if (key === 'suppressed' && val) state.data.suppressed = val as Record<string, boolean>;
       else if (key === 'deletions' && val) state.data.deletions = val as FinanceData['deletions'];
-      else if (key === 'cashCollectionAcks' && val) state.data.cashCollectionAcks = val as Record<string, unknown>;
+      else if (key === 'cashCollectionAcks' && val) state.data.cashCollectionAcks = val as FinanceData['cashCollectionAcks'];
       else if (key === 'cleaningConcernAcks' && val) state.data.cleaningConcernAcks = val as Record<string, unknown>;
       scheduleEmit();
       return;
@@ -744,6 +782,10 @@ export function subscribeNormalizedFinancePath(
     expenseCategories: ['finance_config'],
     categoryAliases: ['finance_config'],
     cardFeeSchedule: ['finance_config'],
+    creditCards: ['finance_config'],
+    vaultConfig: ['finance_config'],
+    cashEnvelopes: ['finance_config'],
+    vaultTransfers: ['finance_config'],
     suppressed: ['finance_config'],
     deletions: ['finance_config'],
     cashCollectionAcks: ['finance_config'],

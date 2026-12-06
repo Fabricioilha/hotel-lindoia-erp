@@ -516,6 +516,72 @@ test('PocketBase 0.41.1 integration: atomicity, 10-way concurrency (0 HTTP 409),
       body: { expected: { 'erp_geral/financeiro': null }, updates: { 'erp_geral/financeiro/incomes/x': { id: 'x' } } },
     });
     assert.equal(legacyWrite.status, 426);
+
+    // 7) Round-trip new Vault/Envelope, CreditCard, Personal/Breakdown Expense & Scoped CashAdjustment fields
+    const extendedWrite = await apiJson(baseUrl, '/api/hotel/finance/mutate', {
+      method: 'POST',
+      token: adminToken,
+      schemaVersion: '2',
+      body: {
+        mutation: {
+          config: {
+            vaultConfig: { cutoffDate: '2026-12-01', openingVaultBalance: 1500, openingReceptionBalance: 300, updatedAt: '2026-12-01T10:00:00Z' },
+          },
+          creditCards: {
+            'card-nu': { id: 'card-nu', name: 'Nubank Gerente', closingDay: 25, dueDay: 5, mixedPersonal: true, active: true, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z' },
+          },
+          cashEnvelopes: {
+            'env-1': { id: 'env-1', date: '2026-12-02', attendant: 'Ana', expectedAmount: 200, countedAmount: 200, differenceAmount: 0, targetFloat: 300, receivedAt: '2026-12-03', receivedBy: 'Gerente', cashOutIds: [], createdAt: '2026-12-03T10:00:00Z' },
+          },
+          vaultTransfers: {
+            'vt-1': { id: 'vt-1', date: '2026-12-03', direction: 'vault_to_reception', amount: 100, note: 'Reforço troco', actor: 'Gerente', createdAt: '2026-12-03T11:00:00Z' },
+          },
+          cashAdjustments: {
+            'adj-vault': { id: 'adj-vault', date: '2026-12-03', amount: -5, scope: 'vault', note: 'Quebra envelope', createdAt: '2026-12-03T12:00:00Z', updatedAt: '2026-12-03T12:00:00Z' },
+          },
+          expenses: {
+            'exp-ext': {
+              id: 'exp-ext',
+              dueDate: '2026-12-05',
+              category: 'Café da Manhã',
+              isPersonal: true,
+              categoryBreakdown: [
+                { category: 'Café da Manhã', amount: 60 },
+                { category: 'Retirada / Uso pessoal', amount: 40, isPersonal: true },
+              ],
+              installment: { groupId: 'grp-1', index: 1, total: 2 },
+              invoiceId: 'inv-99',
+              cardId: 'card-nu',
+              personalDiffForStatementId: 'st-99',
+              plannedAmount: 100,
+              paidCash: 0,
+              paidBank: 100,
+              paidDate: '2026-12-05',
+              payments: { 'p-ext': { id: 'p-ext', date: '2026-12-05', wallet: 'bank', amount: 100, dateSource: 'informed' } },
+              note: 'Extended metadata round-trip',
+              createdAt: '2026-12-05T10:00:00Z',
+              updatedAt: '2026-12-05T10:00:00Z',
+            },
+          },
+        },
+      },
+    });
+    assert.equal(extendedWrite.status, 200);
+    const snap = await apiJson(baseUrl, '/api/hotel/finance/snapshot', { token: adminToken, schemaVersion: '2' });
+    assert.equal(snap.status, 200);
+    assert.equal(snap.data.data.vaultConfig.cutoffDate, '2026-12-01');
+    assert.equal(snap.data.data.creditCards['card-nu'].closingDay, 25);
+    assert.equal(snap.data.data.cashEnvelopes['env-1'].countedAmount, 200);
+    assert.equal(snap.data.data.vaultTransfers['vt-1'].direction, 'vault_to_reception');
+    assert.equal(snap.data.data.cashAdjustments['adj-vault'].scope, 'vault');
+    const expExt = snap.data.data.expenses['exp-ext'];
+    assert.equal(expExt.isPersonal, true);
+    assert.equal(expExt.invoiceId, 'inv-99');
+    assert.equal(expExt.cardId, 'card-nu');
+    assert.equal(expExt.personalDiffForStatementId, 'st-99');
+    assert.deepEqual(expExt.installment, { groupId: 'grp-1', index: 1, total: 2 });
+    assert.equal(expExt.categoryBreakdown.length, 2);
+    assert.equal(expExt.categoryBreakdown[1].isPersonal, true);
   } finally {
     proc.kill('SIGTERM');
     await new Promise((r) => proc.once('exit', r));

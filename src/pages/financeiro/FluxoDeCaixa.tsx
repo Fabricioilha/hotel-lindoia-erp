@@ -5,7 +5,11 @@ import { FinanceMetric as Metric } from '../../components/finance/FinanceMetric'
 import { FinanceOverviewCards } from '../../components/finance/FinanceOverviewCards';
 import { FinancePeriodFilter } from '../../components/finance/FinancePeriodFilter';
 import { CardStatements } from '../../components/finance/CardStatements';
+import { CashEnvelopesPanel } from '../../components/finance/CashEnvelopesPanel';
+import { derivePendingSangrias, deriveShiftEnvelopes } from '../../services/cashEnvelopes';
 import { cardPurchasePending, expenseCashMovements, expenseRegistrationDate, scheduleCardPurchase } from '../../services/cardStatements';
+import { cardDisplayCategory, findCreditCard, listAllCreditCards, scheduleCardPurchaseWithInstallments, statementDueDateForPurchase } from '../../services/creditCards';
+import { findPossibleDuplicateRecords } from '../../services/duplicateDetection';
 import { OyoReconciliation } from '../../components/finance/OyoReconciliation';
 import { latestOyoClosing, oyoClosingBalance, oyoEstimatedPosition, oyoMonthPendingCash, subscribeOyoClosings, type OyoClosingRecord, type OyoClosingRecords } from '../../services/oyoReconciliation';
 import { CashOutForm } from '../../components/finance/CashOutForm';
@@ -23,15 +27,18 @@ import { staffMembers } from '../../types/staff';
 import { dailyRevenueRows } from '../../services/dailyRevenue';
 import { financeOverview } from '../../services/financeOverview';
 import { financeDataIssues } from '../../services/financeValidation';
-import { expensePaymentEvents, financeDateKeyFromTimestamp, financeMonthRange, isFinanceDateKey, patchPaymentDates, paymentEventTotals, paymentsInRange, payrollPaymentEvents, withExpensePaymentTotals } from '../../services/financePayments';
+import { expensePaymentEvents, financeDateKeyFromTimestamp, financeMonthRange, isFinanceDateKey, patchPaymentDates, paymentEventTotals, paymentsInRange, payrollPaymentEvents, splitCentsByExpenseCategories, withExpensePaymentTotals } from '../../services/financePayments';
 import { isPendingCardPurchase, purchaseImmediatePayment } from '../../services/purchases';
 import {
 	DAILY_INCOME_ITEMS,
-	cardCategoryName,
+	PERSONAL_EXPENSE_CATEGORY,
 	isCardCategory,
+	isLegacyCardExpenseCategory,
+	isPersonalExpense,
 	INCOME_CATEGORIES,
 	PAYMENT_METHOD_LABELS,
 	PURCHASE_METHOD_LABELS,
+	type CreditCardConfig,
 	type PurchaseMethod,
 	WALLET_LABELS,
 	type CashAdjustment,
@@ -49,13 +56,13 @@ import {
 } from '../../types/finance';
 import './financeiro.css';
 
-type Tab = 'resumo' | 'faturamento' | 'entradas' | 'prepagos' | 'saidas' | 'transferencias' | 'categorias' | 'pendencias' | 'faturas';
+type Tab = 'resumo' | 'faturamento' | 'entradas' | 'prepagos' | 'saidas' | 'transferencias' | 'categorias' | 'pendencias' | 'faturas' | 'envelopes';
 type Modal = 'entrada' | 'entrada-prepaga' | 'saida' | 'transferencia' | 'repasse' | 'pagamento-oyo' | 'saldo' | 'ajuste' | null;
 type TransactionRange = { from: string; to: string };
 // Categorias usadas por lançamentos automáticos (hospedagem, venda, estoque, OYO).
 const SALARY_ADVANCE_CATEGORY = 'Adiantamento de salário';
 const LOCKED_CATEGORIES = { income: INCOME_CATEGORIES, expense: [CARD_FEE_CATEGORY, 'Estoque', 'OYO', SALARY_ADVANCE_CATEGORY, ...CASH_OUT_REASONS] };
-type Activity = { id: string; date: string; periodPaid?: number; title: string; detail: string; amount: number; paid: number; type: 'entrada' | 'saida' | 'folha'; wallet: string; transfer?: boolean };
+type Activity = { id: string; date: string; periodPaid?: number; title: string; detail: string; amount: number; paid: number; type: 'entrada' | 'saida' | 'folha'; wallet: string; transfer?: boolean; isPersonal?: boolean };
 
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const localDateKey = () => financeDateKeyFromTimestamp(new Date().toISOString());
@@ -84,7 +91,11 @@ export function FluxoDeCaixa() {
 	const [data, setData] = useState<FinanceData>(emptyFinance());
 	const [month, setMonth] = useState(localMonth);
 	const [summaryRange, setSummaryRange] = useState(() => financeMonthRange(localMonth()));
-	const [tab, setTab] = useState<Tab>('resumo');
+	const [tab, setTab] = useState<Tab>(() => {
+		const requested = new URLSearchParams(window.location.search).get('aba');
+		const valid: Tab[] = ['resumo', 'faturamento', 'entradas', 'prepagos', 'saidas', 'transferencias', 'categorias', 'pendencias', 'faturas', 'envelopes'];
+		return requested && valid.includes(requested as Tab) ? requested as Tab : 'resumo';
+	});
 	const [search, setSearch] = useState('');
 	const [walletFilter, setWalletFilter] = useState<FinanceWallet | 'all'>('all');
 	const [exportingMonth, setExportingMonth] = useState('');
@@ -340,7 +351,9 @@ export function FluxoDeCaixa() {
 	function saveExpense(event: FormEvent<HTMLFormElement>, original?: FinanceExpense) {
 		event.preventDefault();
 		const form = new FormData(event.currentTarget);
-		const category = String(form.get('category') ?? '').trim();
+		const isPersonal = form.get('isPersonal') === 'true';
+		const rawCategory = String(form.get('category') ?? '').trim();
+		const category = isPersonal ? PERSONAL_EXPENSE_CATEGORY : rawCategory;
 		const plannedAmount = Number(form.get('plannedAmount'));
 		const paidCash = Number(form.get('paidCash') || 0);
 		const paidBank = Number(form.get('paidBank') || 0);
@@ -354,25 +367,66 @@ export function FluxoDeCaixa() {
 		if (!category || !isFinanceDateKey(dueDate) || !Number.isFinite(plannedAmount) || plannedAmount <= 0 || [paidCash, paidBank, paidOyo].some((amount) => !Number.isFinite(amount) || amount < 0) || paidCash + paidBank + paidOyo > plannedAmount + 0.001 || (category === SALARY_ADVANCE_CATEGORY && !employee) || eventDates.some((date) => !isFinanceDateKey(date))) {
 			setError('Confira o vencimento, o valor previsto e os totais pagos. O pagamento não pode ultrapassar o valor da despesa.'); return;
 		}
+		if (!original && !isPersonal && isLegacyCardExpenseCategory(category)) {
+			setError('Não lance fatura como categoria de despesa. Selecione o cartão em "Forma de pagamento" ou dê baixa na aba Faturas e Cartões.'); return;
+		}
 		const paymentMethodField = String(form.get('purchaseMethod') ?? '');
 		const purchaseMethod = (['cash', 'pix', 'card'] as const).find((method) => method === paymentMethodField);
 		const cardCategory = String(form.get('cardCategory') ?? '').trim();
 		const purchaseDate = String(form.get('purchaseDate') ?? '');
-		if (purchaseMethod === 'card' && !expenseCategories.some((name) => isCardCategory(name) && name === cardCategory) && cardCategory !== original?.cardCategory) { setError('Selecione o cartão utilizado na compra.'); return; }
+		const installments = Math.max(1, Math.min(24, Math.trunc(Number(form.get('installments') || 1))));
+		const registeredCard = purchaseMethod === 'card' ? findCreditCard(data, cardCategory) : undefined;
+		if (purchaseMethod === 'card' && !registeredCard && cardCategory !== original?.cardCategory) { setError('Selecione o cartão utilizado na compra (cadastre em Faturas e Cartões).'); return; }
 		if (purchaseMethod === 'card' && (!isFinanceDateKey(purchaseDate) || purchaseDate > localDateKey() || dueDate < purchaseDate)) { setError('Informe a data da compra e um vencimento da fatura igual ou posterior.'); return; }
 		if (!original && purchaseMethod && paidOyo !== 0) { setError('Compras em cartão, Pix ou dinheiro não podem usar retidos OYO.'); return; }
 		const timestamp = new Date().toISOString();
 		const recordId = original?.id ?? id();
 		const operationId = id();
 		const advanceMonth = String(form.get('advanceMonth') ?? '');
-    if (category === SALARY_ADVANCE_CATEGORY && !/^\d{4}-(0[1-9]|1[0-2])$/.test(advanceMonth)) { setError('Informe a competência do adiantamento.'); return; }
+		if (category === SALARY_ADVANCE_CATEGORY && !/^\d{4}-(0[1-9]|1[0-2])$/.test(advanceMonth)) { setError('Informe a competência do adiantamento.'); return; }
 		const immediate = !original && purchaseMethod ? purchaseImmediatePayment(purchaseMethod, plannedAmount) : undefined;
 		if (immediate && (immediate.paidCash || immediate.paidBank) && dueDate > localDateKey()) { setError('Compras em dinheiro ou Pix são debitadas no dia da compra, que não pode ser futuro. Use cartão ou deixe a compra a pagar.'); return; }
-    const item: FinanceExpense = { id: recordId, ...(category === SALARY_ADVANCE_CATEGORY ? { advanceMonth, ...(staffMembers(staff).find((member) => member.name === employee) ? { employeeId: staffMembers(staff).find((member) => member.name === employee)!.id } : {}) } : {}), dueDate, category, ...(employee && category === SALARY_ADVANCE_CATEGORY ? { employee } : {}), ...(purchaseMethod ? { purchaseMethod, ...(purchaseMethod === 'card' ? { cardCategory, purchaseDate } : {}) } : {}), plannedAmount, paidCash: immediate?.paidCash ?? paidCash, paidBank: immediate?.paidBank ?? paidBank, paidOyo, note: String(form.get('note') ?? '').trim(), createdAt: original?.createdAt ?? timestamp, updatedAt: timestamp, ...(original ? { operationalOverride: true } : {}) };
+		const noteText = String(form.get('note') ?? '').trim();
+		// Multi-installment new card purchase
+		if (!original && purchaseMethod === 'card' && installments > 1) {
+			void commit((latest) => scheduleCardPurchaseWithInstallments(latest, {
+				baseId: recordId,
+				cardRef: registeredCard ? cardDisplayCategory(registeredCard) : cardCategory,
+				category,
+				purchaseDate,
+				totalAmount: plannedAmount,
+				installments,
+				firstDueDate: dueDate,
+				isPersonal,
+				note: noteText,
+			}, timestamp).next, `Compra parcelada em ${installments}x registrada nas faturas do cartão.`);
+			return;
+		}
+		const resolvedCardCategory = purchaseMethod === 'card' ? (registeredCard ? cardDisplayCategory(registeredCard) : cardCategory) : undefined;
+		const item: FinanceExpense = {
+			id: recordId,
+			...(category === SALARY_ADVANCE_CATEGORY ? { advanceMonth, ...(staffMembers(staff).find((member) => member.name === employee) ? { employeeId: staffMembers(staff).find((member) => member.name === employee)!.id } : {}) } : {}),
+			dueDate,
+			category,
+			...(isPersonal ? { isPersonal: true } : {}),
+			...(original?.categoryBreakdown ? { categoryBreakdown: original.categoryBreakdown } : {}),
+			...(original?.invoiceId ? { invoiceId: original.invoiceId } : {}),
+			...(original?.installment ? { installment: original.installment } : {}),
+			...(employee && category === SALARY_ADVANCE_CATEGORY ? { employee } : {}),
+			...(purchaseMethod ? { purchaseMethod, ...(purchaseMethod === 'card' ? { cardCategory: resolvedCardCategory, ...(registeredCard ? { cardId: registeredCard.id } : {}), purchaseDate } : {}) } : {}),
+			plannedAmount,
+			paidCash: immediate?.paidCash ?? paidCash,
+			paidBank: immediate?.paidBank ?? paidBank,
+			paidOyo,
+			note: noteText,
+			createdAt: original?.createdAt ?? timestamp,
+			updatedAt: timestamp,
+			...(original ? { operationalOverride: true } : {}),
+		};
 		void commit((latest) => {
 			const current = latest.expenses[recordId];
 			if (original && (!current || current.updatedAt !== original.updatedAt)) throw new Error('A despesa mudou enquanto você editava. Reabra o lançamento para atualizar os dados.');
-			if (current?.cardStatementId) throw new Error('Esta compra está vinculada a uma fatura. Abra a aba Faturas.');
+			if (current?.cardStatementId) throw new Error('Esta compra está vinculada a uma fatura. Abra a aba Faturas e Cartões.');
 			const next = withExpensePaymentTotals(current, item, immediate ? dueDate : paymentDate, operationId);
 			const events = { ...next.payments };
 			const datePatches: Record<string, string> = {};
@@ -385,7 +439,7 @@ export function FluxoDeCaixa() {
 			const expense = { ...next, payments: patchPaymentDates(events, datePatches) };
 			if (expense.purchaseMethod === 'card' && cardPurchasePending(expense) > 0) return scheduleCardPurchase(latest, expense, operationId, timestamp);
 			return { ...latest, expenses: { ...latest.expenses, [recordId]: expense } };
-		}, purchaseMethod === 'card' && plannedAmount > item.paidCash + item.paidBank + paidOyo ? 'Compra registrada na fatura do cartão.' : original ? 'Despesa e pagamentos atualizados.' : item.paidCash + item.paidBank + paidOyo ? 'Despesa e pagamento registrados.' : 'Conta a pagar registrada.');
+		}, purchaseMethod === 'card' && plannedAmount > item.paidCash + item.paidBank + paidOyo ? 'Compra registrada na fatura do cartão.' : original ? 'Despesa e pagamentos atualizados.' : item.paidCash + item.paidBank + paidOyo ? (isPersonal ? 'Retirada / uso pessoal registrado.' : 'Despesa e pagamento registrados.') : 'Conta a pagar registrada.');
 	}
 
 	function saveTransfer(event: FormEvent<HTMLFormElement>, current?: FinanceTransfer) {
@@ -533,15 +587,20 @@ export function FluxoDeCaixa() {
 			const registeredOn = expenseRegistrationDate(data, item);
 			const movementDate = onCard && dateWithinRange(registeredOn, activeRange) && walletFilter === 'all'
 				? registeredOn : payments.map((payment) => payment.date).sort().at(-1) || item.dueDate;
-			return { id: item.id, date: movementDate, title: item.category, detail: [
+			const breakdownText = item.categoryBreakdown && item.categoryBreakdown.length > 1
+				? `Rateio: ${item.categoryBreakdown.map((b) => `${b.category} ${money(b.amount)}`).join(' · ')}`
+				: '';
+			return { id: item.id, date: movementDate, title: item.category, isPersonal: isPersonalExpense(item), detail: [
 				onCard ? `Compra em ${dateLabel(registeredOn)}` : '',
 				!onCard || item.cardStatementId ? `Vencimento ${dateLabel(item.dueDate)}` : '',
 				item.purchaseMethod ? `${PURCHASE_METHOD_LABELS[item.purchaseMethod]}${item.cardCategory ? ` (${item.cardCategory})` : ''}` : '',
+				item.installment ? `Parcela ${item.installment.index}/${item.installment.total}` : '',
 				isPendingCardPurchase(item) ? 'Aguardando pagamento da fatura' : '',
+				breakdownText,
 				item.employee ? `Para: ${item.employee}` : '',
 				compensatedAdvances.has(item.id) ? `Compensado na folha ${compensatedAdvances.get(item.id)!.month.slice(5)}/${compensatedAdvances.get(item.id)!.month.slice(0, 4)}` : '',
 				item.note,
-			].filter(Boolean).join(' · '), amount: item.plannedAmount, paid: item.paidCash + item.paidBank + (item.paidOyo ?? 0), periodPaid: paymentItemTotal(payments), type: 'saida' as const, wallet: `${money(item.paidCash)} em caixa · ${money(item.paidBank)} em banco · ${money(item.paidOyo ?? 0)} retidos OYO` };
+			].filter(Boolean).join(' · '), amount: item.plannedAmount, paid: item.paidCash + item.paidBank + (item.paidOyo ?? 0), periodPaid: paymentItemTotal(payments), type: 'saida' as const, wallet: `${money(item.paidCash)} em cofre · ${money(item.paidBank)} em banco · ${money(item.paidOyo ?? 0)} retidos OYO` };
 		}),
 		...payroll.map((item) => { const payments = paymentsInRange(payrollPaymentEvents(item), activeRange.from, activeRange.to).filter((payment) => !isMovementTab || walletFilter === 'all' || payment.wallet === walletFilter); return { id: item.id, date: payments.map((payment) => payment.date).sort().at(-1) || item.dueDate, title: item.employee, detail: [`Vencimento ${dateLabel(item.dueDate)}`, item.position || 'Folha de pagamento', Object.keys(item.advances ?? {}).length ? `Vales compensados: ${money(Object.values(item.advances ?? {}).reduce((sum, amount) => sum + amount, 0))} (já saíram do caixa)` : ''].filter(Boolean).join(' · '), amount: payrollNet(item), paid: item.paidCash + item.paidBank, periodPaid: paymentItemTotal(payments), type: 'folha' as const, wallet: `${money(item.paidCash)} em caixa · ${money(item.paidBank)} em banco` }; }),
 	].sort((a, b) => b.date.localeCompare(a.date));
@@ -575,13 +634,16 @@ export function FluxoDeCaixa() {
 
 				{loading ? <div className="finance-empty">Carregando lançamentos...</div> : <>
 					<div className="finance-tabs" role="tablist" aria-label="Visões do fluxo de caixa" onKeyDown={(event) => {
-							const tabs: Tab[] = ['resumo', 'faturamento', 'entradas', 'prepagos', 'saidas', 'transferencias', 'pendencias', 'faturas', 'categorias'];
+							const tabs: Tab[] = ['resumo', 'envelopes', 'faturamento', 'entradas', 'prepagos', 'saidas', 'transferencias', 'pendencias', 'faturas', 'categorias'];
 							if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
 							event.preventDefault();
 							const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[tabs.length - 1] : tabs[(tabs.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
 							selectTab(next); event.currentTarget.querySelector<HTMLButtonElement>(`#finance-tab-${next}`)?.focus();
 						}}>
-						{([['resumo', 'Resumo'], ['faturamento', 'Faturamento diário'], ['entradas', 'Entradas'], ['prepagos', 'OYO'], ['saidas', 'Despesas'], ['transferencias', 'Transferências'], ['pendencias', 'Contas a pagar'], ['faturas', 'Faturas'], ['categorias', 'Configurações']] as [Tab, string][]).map(([idTab, label]) => <button key={idTab} id={`finance-tab-${idTab}`} role="tab" aria-controls={`finance-view-${idTab}`} tabIndex={tab === idTab ? 0 : -1} aria-selected={tab === idTab} className={tab === idTab ? 'selected' : ''} onClick={() => selectTab(idTab)}>{label}</button>)}
+						{(() => {
+							const pendingEnvelopesCount = deriveShiftEnvelopes(data, positionDate, { includeConfirmed: false }).filter((item) => item.status === 'pending').length + derivePendingSangrias(data).length;
+							return ([['resumo', 'Resumo'], ['envelopes', pendingEnvelopesCount > 0 ? `Envelopes e Cofre (${pendingEnvelopesCount})` : 'Envelopes e Cofre'], ['faturamento', 'Faturamento diário'], ['entradas', 'Entradas'], ['prepagos', 'OYO'], ['saidas', 'Despesas'], ['transferencias', 'Transferências'], ['pendencias', 'Contas a pagar'], ['faturas', 'Faturas e Cartões'], ['categorias', 'Configurações']] as [Tab, string][]).map(([idTab, label]) => <button key={idTab} id={`finance-tab-${idTab}`} role="tab" aria-controls={`finance-view-${idTab}`} tabIndex={tab === idTab ? 0 : -1} aria-selected={tab === idTab} className={tab === idTab ? 'selected' : ''} onClick={() => selectTab(idTab)}>{label}</button>);
+						})()}
 					</div>
 
 					<div className="finance-tab-content" role="tabpanel" tabIndex={0} id={`finance-view-${tab}`} aria-labelledby={`finance-tab-${tab}`}>
@@ -599,7 +661,7 @@ export function FluxoDeCaixa() {
 						</div>
 						<div className="finance-heading-actions">{financeActions}</div>
 					</div>
-					{summaryOpen && <FinanceOverviewCards data={data} overview={financeOverview(data, summaryRange, positionDate)} closings={oyoClosings} oyoReadError={oyoReadError} />}
+					{summaryOpen && <FinanceOverviewCards data={data} overview={financeOverview(data, summaryRange, positionDate)} closings={oyoClosings} oyoReadError={oyoReadError} onOpenEnvelopes={() => selectTab('envelopes')} />}
 
 					<section className="finance-summary-section" aria-labelledby="debt-summary-heading">
 						<h2 id="debt-summary-heading">Contas a pagar</h2>
@@ -617,10 +679,11 @@ export function FluxoDeCaixa() {
             {' · '}Pagamentos considerados até {dateLabel(positionDate)}.</p></>}
 					{rangeTab && <form className="finance-range-form" onSubmit={applyTransactionRange}>
 						<div className="finance-range-dates"><label className="finance-month"><span>De</span><input type="date" value={rangeFromDraft} onChange={(event) => setRangeFromDraft(event.target.value)} required /></label><label className="finance-month"><span>Até</span><input type="date" value={rangeToDraft} onChange={(event) => setRangeToDraft(event.target.value)} required /></label><button className="finance-button finance-button-dark" type="submit">Aplicar período</button><button className="finance-button finance-button-soft" type="button" onClick={() => setQuickRange('today')}>Hoje</button><button className="finance-button finance-button-soft" type="button" onClick={() => setQuickRange('month')}>Mês selecionado</button></div>
-						<div className="finance-query-controls"><label className="finance-field"><span>Buscar lançamento</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Categoria, hóspede, funcionário ou observação" /></label>{isMovementTab && <label className="finance-field"><span>Carteira</span><select value={walletFilter} onChange={(event) => setWalletFilter(event.target.value as FinanceWallet | 'all')}><option value="all">Todas as carteiras</option><option value="cash">Caixa físico</option><option value="bank">Banco</option>{tab === 'saidas' && <option value="oyo">Retidos OYO</option>}</select></label>}{isMovementTab && <button className="finance-button finance-button-soft" type="button" onClick={exportTransactionPeriod}>Baixar consulta (.csv)</button>}</div>
+						<div className="finance-query-controls"><label className="finance-field"><span>Buscar lançamento</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Categoria, hóspede, funcionário ou observação" /></label>{isMovementTab && <label className="finance-field"><span>Carteira</span><select value={walletFilter} onChange={(event) => setWalletFilter(event.target.value as FinanceWallet | 'all')}><option value="all">Todas as carteiras</option><option value="cash">Cofre / Dinheiro</option><option value="bank">Banco</option>{tab === 'saidas' && <option value="oyo">Retidos OYO</option>}</select></label>}{isMovementTab && <button className="finance-button finance-button-soft" type="button" onClick={exportTransactionPeriod}>Baixar consulta (.csv)</button>}</div>
 						<p className="finance-range-caption" role="status">Exibindo {transactionRange.from === transactionRange.to ? dateLabel(transactionRange.from) : `${dateLabel(transactionRange.from)} a ${dateLabel(transactionRange.to)}`}{search || (isMovementTab && walletFilter !== 'all') ? ' · busca ou carteira filtrada' : ''}{rangeFromDraft !== transactionRange.from || rangeToDraft !== transactionRange.to ? ' · alterações de data aguardam aplicar' : ''}</p>
 					</form>}
 
+          {tab === 'envelopes' && <CashEnvelopesPanel data={data} today={positionDate} saving={saving} onCommit={commit} onEditCashOut={(cashOutId) => openModal('saida', `caixa-${cashOutId}`)} />}
           {tab === 'pendencias' && <OutstandingAccounts key={`${month}:${debtScope}`} monthEnd={summaryRange.to} initialScope={debtScope}
             data={data} asOf={positionDate} onEdit={(entry) => openModal('saida', entry.id)} onCards={() => selectTab('faturas')} />}
           {tab === 'faturas' && <CardStatements data={data} month={month} today={positionDate} saving={saving} onCommit={commit} />}
@@ -693,12 +756,18 @@ export function FluxoDeCaixa() {
           </>}
 
 					{tab === 'resumo' && <details className="finance-panel"><summary>Detalhes do resumo, ajustes e auditoria</summary>
-            <section className="finance-panel"><div className="finance-panel-heading"><div><h2>Ajustes do caixa físico</h2><p>Valores positivos ou negativos lançados no período selecionado. Cada ajuste afeta o saldo a partir da sua data e segue acumulado nos meses seguintes.</p></div><button className="finance-text-button" disabled={saving} onClick={() => openModal('ajuste')}>+ Ajuste</button></div>
+            <section className="finance-panel"><div className="finance-panel-heading"><div><h2>Ajustes do cofre</h2><p>Valores positivos ou negativos lançados no período selecionado. Cada ajuste afeta o saldo a partir da sua data e segue acumulado nos meses seguintes.</p></div><button className="finance-text-button" disabled={saving} onClick={() => openModal('ajuste')}>+ Ajuste</button></div>
               {Object.values(data.cashAdjustments ?? {}).filter((item) => dateWithinRange(item.date, activeRange)).length === 0 ? <p className="finance-empty-inline">Nenhum ajuste neste período. Ajustes anteriores já estão incluídos no saldo acumulado.</p> : <div className="finance-table-wrap"><table className="finance-table"><thead><tr><th>Data</th><th>Motivo</th><th className="numeric">Valor (+ / −)</th><th>Ações</th></tr></thead><tbody>{Object.values(data.cashAdjustments ?? {}).filter((item) => dateWithinRange(item.date, activeRange)).sort((a, b) => a.date.localeCompare(b.date)).map((item) => <tr key={item.id}><td>{dateLabel(item.date)}</td><td>{item.note}</td><td className="numeric">{item.amount > 0 ? '+' : ''}{money(item.amount)}</td><td><div className="finance-row-actions"><button disabled={saving} onClick={() => openModal('ajuste', item.id)}>Editar</button><button className="danger" disabled={saving} onClick={() => removeCashAdjustment(item)}>Excluir</button></div></td></tr>)}</tbody></table></div>}
             </section>
 						<section className="finance-summary-grid">
 							<CategorySummary title="Recebimentos diretos por origem" items={incomes.map((item) => [item.category, item.amount] as [string, number])} empty="Nenhuma entrada nesta competência." />
-							  <CategorySummary title="Despesas por categoria" items={[...expenses.map((item) => [item.category, paymentItemTotal(paymentsInRange(expensePaymentEvents(item), activeRange.from, activeRange.to))] as [string, number]), ...payroll.map((item) => ['Folha de pagamento', paymentItemTotal(paymentsInRange(payrollPaymentEvents(item), activeRange.from, activeRange.to))] as [string, number])]} empty="Nenhuma despesa nesta competência." />
+							<CategorySummary title="Despesas do hotel por categoria" items={[...expenses.flatMap((item) => {
+								const paidCents = Math.round(paymentItemTotal(paymentsInRange(expensePaymentEvents(item), activeRange.from, activeRange.to)) * 100);
+								if (!paidCents) return [];
+								return splitCentsByExpenseCategories(item, paidCents)
+									.filter((slice) => !slice.isPersonal)
+									.map((slice) => [slice.category, slice.cents / 100] as [string, number]);
+							}), ...payroll.map((item) => ['Folha de pagamento', paymentItemTotal(paymentsInRange(payrollPaymentEvents(item), activeRange.from, activeRange.to))] as [string, number])]} empty="Nenhuma despesa operacional nesta competência." />
 							<section className="finance-panel finance-wallet-panel"><div className="finance-panel-heading"><div><h2>Movimento entre carteiras</h2><p>Movimentos entre caixa e banco são internos. Repasses movem valores entre carteiras; taxas de balcão podem ser compensadas com valores retidos pela OYO.</p></div><button className="finance-text-button" onClick={() => openModal('transferencia')}>+ Registrar</button></div>{transfers.length === 0 ? <p className="finance-empty-inline">Sem transferências neste período.</p> : transfers.slice(0, 5).map((item) => <div className="finance-transfer-row" key={item.id}><span>{dateLabel(item.date)}</span><strong>{WALLET_LABELS[item.from]} → {WALLET_LABELS[item.to]}</strong><b>{money(item.amount)}</b></div>)}</section>
 						</section>
 						<ActivityTable activities={activities.slice(0, 10)} onEdit={(activity) => activity.type === 'entrada' ? openModal('entrada', activity.id) : activity.type === 'saida' ? openModal('saida', activity.id) : undefined} onDelete={(activity) => activity.type !== 'folha' && void removeRecord(activity.type, activity.id)} title="Lançamentos recentes" />
@@ -718,7 +787,7 @@ export function FluxoDeCaixa() {
 
 					  {tab === 'transferencias' && <section className="finance-panel"><div className="finance-panel-heading"><div><h2>Transferências da competência</h2><p>{transfers.length} registros · transferências internas e repasses da OYO</p></div><div className="finance-heading-actions"><button className="finance-button finance-button-soft" onClick={() => exportCsv(`transferencias-${month}.csv`, [['Data', 'Origem', 'Destino', 'Valor', 'Observação'], ...transfers.map((item) => [item.date, WALLET_LABELS[item.from], WALLET_LABELS[item.to], item.amount, item.note])])}>Exportar CSV</button><button className="finance-button finance-button-dark" onClick={() => openModal('transferencia')}>+ Transferência</button></div></div>{transfers.length === 0 ? <div className="finance-empty">Nenhuma transferência neste mês.</div> : <div className="finance-table-wrap"><table className="finance-table"><thead><tr><th>Data</th><th>Origem</th><th>Destino</th><th>Observação</th><th className="numeric">Valor</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>{transfers.map((item) => <tr key={item.id}><td>{dateLabel(item.date)}</td><td>{WALLET_LABELS[item.from]}</td><td>{WALLET_LABELS[item.to]}</td><td>{item.note || '—'}</td><td className="numeric">{money(item.amount)}</td><td><div className="finance-row-actions"><button onClick={() => openModal('transferencia', item.id)}>Editar</button><button className="danger" onClick={() => void removeRecord('transferencia', item.id)}>Excluir</button></div></td></tr>)}</tbody></table></div>}</section>}
 
-					  {tab === 'categorias' && <div className="finance-category-grid"><CategoryManager title="Categorias de entrada" categories={data.incomeCategories} locked={LOCKED_CATEGORIES.income} onRename={(from, to) => void renameCategory('income', from, to)} onAdd={(category) => void addCategory('income', category)} onRemove={(category) => void removeCategory('income', category)} /><CategoryManager title="Categorias de despesa" card categories={data.expenseCategories} locked={LOCKED_CATEGORIES.expense} onRename={(from, to) => void renameCategory('expense', from, to)} onAdd={(category) => void addCategory('expense', category)} onRemove={(category) => void removeCategory('expense', category)} /></div>}
+					  {tab === 'categorias' && <div className="finance-category-grid"><CategoryManager title="Categorias de entrada" categories={data.incomeCategories} locked={LOCKED_CATEGORIES.income} onRename={(from, to) => void renameCategory('income', from, to)} onAdd={(category) => void addCategory('income', category)} onRemove={(category) => void removeCategory('income', category)} /><CategoryManager title="Categorias de despesa" card categories={data.expenseCategories.filter((item) => !isLegacyCardExpenseCategory(item))} locked={LOCKED_CATEGORIES.expense} onOpenCards={() => selectTab('faturas')} onRename={(from, to) => void renameCategory('expense', from, to)} onAdd={(category) => void addCategory('expense', category)} onRemove={(category) => void removeCategory('expense', category)} /></div>}
 					</div>
 				</>}
 
@@ -727,7 +796,7 @@ export function FluxoDeCaixa() {
 
 			{modal && <div className={`finance-modal-backdrop${modal === 'saida' ? ' finance-expense-backdrop' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && !saving && !(modal === 'saida' && selectedExpense?.id.startsWith('caixa-'))) { setModal(null); setError(''); } }}><section className={`finance-modal finance-modal-${modal}${modal === 'saida' ? ' finance-expense-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="finance-modal-title">
 				{(modal === 'entrada' || modal === 'entrada-prepaga') && <IncomeForm record={selectedEntry} month={month} categories={data.incomeCategories} initialPaymentMethod={modal === 'entrada-prepaga' ? 'prepaid' : 'cash'} saving={saving} error={error} onDismissError={() => setError('')} onClose={() => { if (!saving) { setModal(null); setError(''); } }} onSubmit={saveIncome} />}
-				{modal === 'saida' && (selectedExpense?.id.startsWith('caixa-') ? <CashOutForm key={editingId} id={editingId.slice('caixa-'.length)} onClose={() => { setModal(null); setError(''); }} onSaved={() => { setModal(null); setError(''); setNotice('Saída corrigida no plantão e no financeiro.'); }} /> : <ExpenseForm key={editingId || 'new-expense'} record={selectedExpense} month={month} categories={expenseCategories} employees={staffMembers(staff).map((member) => member.name)} saving={saving} error={error} onDismissError={() => setError('')} onClose={() => { if (!saving) { setModal(null); setError(''); } }} onSubmit={saveExpense} />)}
+				{modal === 'saida' && (selectedExpense?.id.startsWith('caixa-') ? <CashOutForm key={editingId} id={editingId.slice('caixa-'.length)} onClose={() => { setModal(null); setError(''); }} onSaved={() => { setModal(null); setError(''); setNotice('Saída corrigida no plantão e no financeiro.'); }} /> : <ExpenseForm key={editingId || 'new-expense'} record={selectedExpense} data={data} cards={listAllCreditCards(data)} month={month} categories={expenseCategories} employees={staffMembers(staff).map((member) => member.name)} saving={saving} error={error} onDismissError={() => setError('')} onOpenStatements={() => { setModal(null); selectTab('faturas'); }} onClose={() => { if (!saving) { setModal(null); setError(''); } }} onSubmit={saveExpense} />)}
 				{(modal === 'transferencia' || modal === 'repasse' || modal === 'pagamento-oyo') && <TransferForm record={selectedTransfer} initialFrom={modal === 'repasse' ? 'oyo' : modal === 'pagamento-oyo' ? 'bank' : 'cash'} initialTo={modal === 'pagamento-oyo' ? 'oyo' : 'bank'} month={month} saving={saving} error={error} onDismissError={() => setError('')} onClose={() => { if (!saving) { setModal(null); setError(''); } }} onSubmit={saveTransfer} />}
 				{modal === 'ajuste' && <CashAdjustmentForm key={editingId || 'new-adjustment'} record={data.cashAdjustments?.[editingId]} month={month} saving={saving} error={error} onDismissError={() => setError('')} onClose={() => { if (!saving) { setModal(null); setError(''); } }} onSubmit={saveCashAdjustment} />}
 				{modal === 'saldo' && <BalancesForm balances={data.openingBalances} saving={saving} error={error} onDismissError={() => setError('')} onClose={() => { if (!saving) { setModal(null); setError(''); } }} onSubmit={saveOpeningBalances} />}
@@ -742,26 +811,17 @@ function CategorySummary({ title, items, empty }: { title: string; items: [strin
 	return <section className="finance-panel"><div className="finance-panel-heading"><div><h2>{title}</h2><p>{rows.length} categorias</p></div></div>{rows.length === 0 ? <p className="finance-empty-inline">{empty}</p> : rows.slice(0, 7).map(([category, amount]) => <div className="finance-category-row" key={category}><span>{category}</span><strong>{money(amount)}</strong></div>)}</section>;
 }
 
-function CategoryManager({ title, categories, locked, card = false, onAdd, onRename, onRemove }: { title: string; card?: boolean; categories: string[]; locked: string[]; onAdd: (category: string) => void; onRename: (from: string, to: string) => void; onRemove: (category: string) => void }) {
+function CategoryManager({ title, categories, locked, card = false, onOpenCards, onAdd, onRename, onRemove }: { title: string; card?: boolean; onOpenCards?: () => void; categories: string[]; locked: string[]; onAdd: (category: string) => void; onRename: (from: string, to: string) => void; onRemove: (category: string) => void }) {
 	const [category, setCategory] = useState('');
 	const [editing, setEditing] = useState('');
 	const [draft, setDraft] = useState('');
-	const [cardBank, setCardBank] = useState('');
-	const [cardHolder, setCardHolder] = useState('');
-	function submitCard(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
-		if (!cardBank.trim() || !cardHolder.trim()) return;
-		onAdd(cardCategoryName(cardBank, cardHolder));
-		setCardBank('');
-		setCardHolder('');
-	}
 	function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (!category.trim()) return;
 		onAdd(category);
 		setCategory('');
 	}
-	return <section className="finance-panel finance-category-manager"><div className="finance-panel-heading"><div><h2>{title}</h2><p>{categories.length} categorias disponíveis nos lançamentos</p></div></div><form className="finance-category-form" onSubmit={submit}><label className="finance-field"><span>Nova categoria</span><input value={category} onChange={(event) => setCategory(event.target.value)} maxLength={50} placeholder="Digite um nome" /></label><button className="finance-button finance-button-dark" type="submit" disabled={!category.trim()}>Adicionar</button></form>{card && <form className="finance-category-form" onSubmit={submitCard}><label className="finance-field"><span>Cartão · banco *</span><input value={cardBank} onChange={(event) => setCardBank(event.target.value)} maxLength={30} placeholder="Ex.: Nubank" required /></label><label className="finance-field"><span>Cartão · titular *</span><input value={cardHolder} onChange={(event) => setCardHolder(event.target.value)} maxLength={30} placeholder="Nome do titular" required /></label><button className="finance-button finance-button-dark" type="submit" disabled={!cardBank.trim() || !cardHolder.trim()}>Adicionar cartão</button></form>}{categories.length === 0 ? <p className="finance-empty-inline">Nenhuma categoria cadastrada.</p> : <ul className="finance-category-list">{categories.map((item) => <li key={item}>{editing === item ? <><input value={draft} maxLength={50} autoFocus aria-label={`Novo nome de ${item}`} onChange={(event) => setDraft(event.target.value)} /><button type="button" title="Salvar" aria-label="Salvar nome" disabled={!draft.trim()} onClick={() => { onRename(item, draft); setEditing(''); }}>✓</button><button type="button" title="Cancelar" aria-label="Cancelar edição" onClick={() => setEditing('')}>↶</button></> : <><span>{item}{locked.includes(item) ? ' · automática' : ''}{isCardCategory(item) ? ' · cartão (débito só no pagamento)' : ''}</span>{<button type="button" title={`Editar categoria ${item}`} aria-label={`Editar categoria ${item}`} onClick={() => { setEditing(item); setDraft(item); }}>✎</button>}{<button type="button" title={`Remover categoria ${item}`} aria-label={`Remover categoria ${item}`} onClick={() => onRemove(item)}>×</button>}</>}</li>)}</ul>}</section>;
+	return <section className="finance-panel finance-category-manager"><div className="finance-panel-heading"><div><h2>{title}</h2><p>{categories.length} categorias disponíveis nos lançamentos</p></div></div><form className="finance-category-form" onSubmit={submit}><label className="finance-field"><span>Nova categoria</span><input value={category} onChange={(event) => setCategory(event.target.value)} maxLength={50} placeholder="Digite um nome" /></label><button className="finance-button finance-button-dark" type="submit" disabled={!category.trim()}>Adicionar</button></form>{card && onOpenCards && <p className="finance-form-hint">Os cartões de crédito agora possuem cadastro próprio (com dia de fechamento e vencimento) fora das categorias de despesa, evitando duplicidades. <button type="button" className="finance-text-button" onClick={onOpenCards}>Gerenciar cartões →</button></p>}{categories.length === 0 ? <p className="finance-empty-inline">Nenhuma categoria cadastrada.</p> : <ul className="finance-category-list">{categories.map((item) => <li key={item}>{editing === item ? <><input value={draft} maxLength={50} autoFocus aria-label={`Novo nome de ${item}`} onChange={(event) => setDraft(event.target.value)} /><button type="button" title="Salvar" aria-label="Salvar nome" disabled={!draft.trim()} onClick={() => { onRename(item, draft); setEditing(''); }}>✓</button><button type="button" title="Cancelar" aria-label="Cancelar edição" onClick={() => setEditing('')}>↶</button></> : <><span>{item}{locked.includes(item) ? ' · automática' : ''}{isCardCategory(item) ? ' · cartão (legado)' : ''}</span>{<button type="button" title={`Editar categoria ${item}`} aria-label={`Editar categoria ${item}`} onClick={() => { setEditing(item); setDraft(item); }}>✎</button>}{<button type="button" title={`Remover categoria ${item}`} aria-label={`Remover categoria ${item}`} onClick={() => onRemove(item)}>×</button>}</>}</li>)}</ul>}</section>;
 }
 
 const ACTIVITY_PAGE_SIZE = 50;
@@ -772,7 +832,7 @@ function ActivityTable({ activities, onEdit, onDelete, title }: { activities: Ac
 	const safePage = Math.min(page, totalPages);
 	const start = (safePage - 1) * ACTIVITY_PAGE_SIZE;
 	const visible = activities.slice(start, start + ACTIVITY_PAGE_SIZE);
-	return <section className="finance-panel finance-activity-panel">{title && <div className="finance-panel-heading"><div><h2>{title}</h2><p>Registros do período selecionado</p></div></div>}{activities.length === 0 ? <div className="finance-empty">Nenhum lançamento nesta consulta.</div> : <><div className="finance-table-wrap"><table className="finance-table finance-mobile-table"><thead><tr><th>Data / vencimento</th><th>Origem / categoria</th><th>Carteira / pagamentos</th><th className="numeric">Valor</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>{visible.map((item) => <tr key={`${item.transfer ? 'transferencia' : item.type}-${item.id}`}><td data-label="Data">{dateLabel(item.date)}</td><td data-label="Categoria"><strong>{item.title}</strong>{item.detail && <small title={item.detail}>{item.detail}</small>}{item.type === 'folha' && <small>Folha de pagamento</small>}</td><td data-label="Pagamento">{item.wallet}</td><td data-label="Valor" className={`numeric ${item.type === 'entrada' ? 'positive-value' : ''}`}>{item.type === 'entrada' ? money(item.amount) : <>{money(item.amount)}<small>{item.type === 'saida' ? 'Despesa' : 'Previsto'}</small><small>Pago acumulado {money(item.paid)}</small>{item.periodPaid !== undefined && <small>No período {money(item.periodPaid)}</small>}<small>Falta {money(Math.max(0, item.amount - item.paid))}</small></>}</td><td data-label="Ações"><div className="finance-row-actions">{item.type !== 'folha' && <><button onClick={() => onEdit(item)}>Editar</button><details className="finance-row-menu"><summary>Mais</summary><button className="danger" onClick={() => onDelete(item)}>Excluir lançamento</button></details></>}</div></td></tr>)}</tbody></table></div>{totalPages > 1 && <div className="finance-pagination" role="navigation" aria-label="Paginação dos lançamentos"><button type="button" className="finance-button finance-button-soft" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>‹ Anterior</button><span>Página {safePage} de {totalPages} ({activities.length} registros)</span><button type="button" className="finance-button finance-button-soft" disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)}>Próxima ›</button></div>}</>}</section>;
+	return <section className="finance-panel finance-activity-panel">{title && <div className="finance-panel-heading"><div><h2>{title}</h2><p>Registros do período selecionado</p></div></div>}{activities.length === 0 ? <div className="finance-empty">Nenhum lançamento nesta consulta.</div> : <><div className="finance-table-wrap"><table className="finance-table finance-mobile-table"><thead><tr><th>Data / vencimento</th><th>Origem / categoria</th><th>Carteira / pagamentos</th><th className="numeric">Valor</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>{visible.map((item) => <tr key={`${item.transfer ? 'transferencia' : item.type}-${item.id}`}><td data-label="Data">{dateLabel(item.date)}</td><td data-label="Categoria"><strong>{item.title}</strong>{item.isPersonal && <> <span className="finance-badge-personal">Uso pessoal</span></>}{item.detail && <small title={item.detail}>{item.detail}</small>}{item.type === 'folha' && <small>Folha de pagamento</small>}</td><td data-label="Pagamento">{item.wallet}</td><td data-label="Valor" className={`numeric ${item.type === 'entrada' ? 'positive-value' : ''}`}>{item.type === 'entrada' ? money(item.amount) : <>{money(item.amount)}<small>{item.type === 'saida' ? 'Despesa' : 'Previsto'}</small><small>Pago acumulado {money(item.paid)}</small>{item.periodPaid !== undefined && <small>No período {money(item.periodPaid)}</small>}<small>Falta {money(Math.max(0, item.amount - item.paid))}</small></>}</td><td data-label="Ações"><div className="finance-row-actions">{item.type !== 'folha' && <><button onClick={() => onEdit(item)}>Editar</button><details className="finance-row-menu"><summary>Mais</summary><button className="danger" onClick={() => onDelete(item)}>Excluir lançamento</button></details></>}</div></td></tr>)}</tbody></table></div>{totalPages > 1 && <div className="finance-pagination" role="navigation" aria-label="Paginação dos lançamentos"><button type="button" className="finance-button finance-button-soft" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>‹ Anterior</button><span>Página {safePage} de {totalPages} ({activities.length} registros)</span><button type="button" className="finance-button finance-button-soft" disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)}>Próxima ›</button></div>}</>}</section>;
 }
 
 function PrepaidTable({ entries, onEdit, onDelete }: { entries: PrepaidIncomeEntry[]; onEdit: (entry: PrepaidIncomeEntry) => void; onDelete: (entry: PrepaidIncomeEntry) => void }) {
@@ -845,8 +905,9 @@ function IncomeForm({ record, month, categories, initialPaymentMethod = 'cash', 
 	</div><ModalFooter saving={saving} error={error} onDismissError={onDismissError} onClose={onClose} submit={record ? 'Salvar entrada' : 'Registrar entrada'} /></form>;
 }
 
-function ExpenseForm({ record, month, categories, employees, saving, error, onDismissError, onClose, onSubmit }: { record?: FinanceExpense; month: string; categories: string[]; employees: string[]; saving: boolean; error: string; onDismissError: () => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>, original?: FinanceExpense) => void }) {
+function ExpenseForm({ record, data, cards, month, categories, employees, saving, error, onDismissError, onOpenStatements, onClose, onSubmit }: { record?: FinanceExpense; data: FinanceData; cards: CreditCardConfig[]; month: string; categories: string[]; employees: string[]; saving: boolean; error: string; onDismissError: () => void; onOpenStatements: () => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>, original?: FinanceExpense) => void }) {
 	const [original] = useState(record);
+	const [isPersonal, setIsPersonal] = useState(() => Boolean(record && isPersonalExpense(record)));
 	const [category, setCategory] = useState(record?.category ?? '');
 	const [planned, setPlanned] = useState(record ? String(record.plannedAmount) : '');
 	const [cash, setCash] = useState(String(record?.paidCash ?? 0));
@@ -854,12 +915,45 @@ function ExpenseForm({ record, month, categories, employees, saving, error, onDi
 	const [oyo, setOyo] = useState(String(record?.paidOyo ?? 0));
 	const [method, setMethod] = useState<PurchaseMethod | ''>(record?.purchaseMethod ?? '');
 	const [purchaseDate, setPurchaseDate] = useState(record?.purchaseDate ?? record?.dueDate ?? monthDueDate(month));
+	const [selectedCard, setSelectedCard] = useState(record?.cardCategory ?? '');
+	const [dueDate, setDueDate] = useState(() => {
+		if (record) return record.dueDate;
+		return monthDueDate(month);
+	});
+	const [installments, setInstallments] = useState('1');
 	const onCard = method === 'card';
-	const cards = categories.filter(isCardCategory);
+	const selectableCategories = categories.filter((item) => !isLegacyCardExpenseCategory(item) && item !== PERSONAL_EXPENSE_CATEGORY);
+	const cardLabels = cards.map(cardDisplayCategory);
+
+	const recomputeCardDue = (cardLabel: string, pDate: string) => {
+		const cfg = cards.find((item) => cardDisplayCategory(item) === cardLabel);
+		if (cfg && isFinanceDateKey(pDate)) {
+			try {
+				setDueDate(statementDueDateForPurchase(cfg, pDate, 0));
+			} catch { /* ignore invalid date */ }
+		}
+	};
+
 	const chooseMethod = (next: PurchaseMethod | '') => {
 		setMethod(next);
 		if (!record && next) { setCash('0'); setBank('0'); setOyo('0'); }
+		if (next === 'card') {
+			const fallbackCard = selectedCard || cardLabels[0] || '';
+			if (!selectedCard && fallbackCard) setSelectedCard(fallbackCard);
+			if (fallbackCard) recomputeCardDue(fallbackCard, purchaseDate);
+		}
 	};
+
+	const chooseCard = (cardLabel: string) => {
+		setSelectedCard(cardLabel);
+		recomputeCardDue(cardLabel, purchaseDate);
+	};
+
+	const choosePurchaseDate = (nextDate: string) => {
+		setPurchaseDate(nextDate);
+		if (onCard && selectedCard) recomputeCardDue(selectedCard, nextDate);
+	};
+
 	const [events] = useState(() => record ? expensePaymentEvents(record) : []);
 	const [eventDates, setEventDates] = useState(() => Object.fromEntries(events.map((payment) => [payment.id, payment.date])));
 	const employeeOptions = [...new Set([...employees, ...(record?.employee ? [record.employee] : [])])];
@@ -867,35 +961,78 @@ function ExpenseForm({ record, month, categories, employees, saving, error, onDi
 	const shownCash = immediate ? String(immediate.paidCash) : cash;
 	const shownBank = immediate ? String(immediate.paidBank) : bank;
 	const totalPaid = Number(shownCash || 0) + Number(shownBank || 0) + Number(oyo || 0);
+	const plannedNum = Number(planned || 0);
+	const dupMatches = !record && plannedNum > 0
+		? findPossibleDuplicateRecords(data, undefined, { date: onCard ? purchaseDate : dueDate, amount: plannedNum })
+		: [];
+
 	return <form data-guard-unsaved onSubmit={(event) => onSubmit(event, original)}><ModalHeader title={record ? 'Editar despesa' : 'Nova despesa'} onClose={onClose} /><div className="finance-modal-body finance-expense-body">
+		<input type="hidden" name="isPersonal" value={isPersonal ? 'true' : 'false'} />
 		<section className="finance-expense-section" aria-labelledby="finance-expense-details-title">
-			<div className="finance-expense-step"><span>1</span><div><strong id="finance-expense-details-title">Dados da despesa</strong><small>Informe a forma de pagamento e as datas do lançamento.</small></div></div>
+			<div className="finance-expense-step">
+				<span>1</span>
+				<div>
+					<strong id="finance-expense-details-title">Dados da despesa</strong>
+					<small>Escolha se é despesa operacional do hotel ou retirada / uso pessoal.</small>
+				</div>
+				<div className="finance-scope-toggle" role="group" aria-label="Natureza do gasto" style={{ marginLeft: 'auto' }}>
+					<button type="button" className={!isPersonal ? 'is-active' : ''} onClick={() => setIsPersonal(false)}>Despesa do Hotel</button>
+					<button type="button" className={`is-personal ${isPersonal ? 'is-active' : ''}`} onClick={() => { setIsPersonal(true); setCategory(PERSONAL_EXPENSE_CATEGORY); }}>Retirada / Uso pessoal</button>
+				</div>
+			</div>
+			{isPersonal && <p className="finance-form-hint">Retiradas e gastos pessoais continuam saindo do Banco/Cofre para manter o saldo fiel ao extrato, mas ficam separados dos custos operacionais e do lucro do hotel.</p>}
+			{dupMatches.length > 0 && (
+				<div className="finance-dup-warning" role="status">
+					<strong>Possível lançamento duplicado detectado ({dupMatches.length}):</strong>
+					<ul>
+						{dupMatches.slice(0, 4).map((match) => (
+							<li key={`${match.kind}-${match.id}`}>
+								<span>
+									<strong>{match.title}</strong> · {dateLabel(match.date)} · {money(match.amount)}
+									{match.detail ? ` · ${match.detail}` : ''}
+								</span>
+								{match.kind === 'card_statement' && (
+									<button type="button" className="finance-button finance-button-soft" onClick={onOpenStatements}>
+										Pagar na aba Faturas →
+									</button>
+								)}
+							</li>
+						))}
+					</ul>
+					<span>Se for o mesmo gasto (por exemplo, já pago pelo caixa do plantonista ou em fatura aberta), evite salvar novamente.</span>
+				</div>
+			)}
 			<div className="finance-expense-grid">
-				<label className="finance-field"><span>Forma de pagamento da compra</span><select name="purchaseMethod" value={method} onChange={(event) => chooseMethod(event.target.value as PurchaseMethod | '')}><option value="">Não informada / a pagar</option>{(Object.keys(PURCHASE_METHOD_LABELS) as PurchaseMethod[]).map((key) => <option key={key} value={key}>{PURCHASE_METHOD_LABELS[key]}</option>)}</select></label>
-				{method === 'card' && <label className="finance-field"><span>Cartão *</span><select name="cardCategory" required defaultValue={record?.cardCategory ?? ''}><option value="" disabled>{cards.length ? 'Selecione o cartão' : 'Nenhum cartão cadastrado'}</option>{record?.cardCategory && !cards.includes(record.cardCategory) && <option value={record.cardCategory}>{record.cardCategory} (histórico)</option>}{cards.map((card) => <option key={card} value={card}>{card}</option>)}</select></label>}
-				{onCard && <label className="finance-field"><span>Data da compra *</span><DateInput name="purchaseDate" required value={purchaseDate} onValueChange={setPurchaseDate} max={localDateKey()} /></label>}
-				<label className="finance-field"><span>{onCard ? 'Vencimento da fatura *' : method ? 'Data da compra *' : 'Vencimento *'}</span><DateInput key={onCard ? 'statement' : 'expense'} name="dueDate" required min={onCard ? purchaseDate : undefined} defaultValue={onCard ? (record && (record.purchaseDate || !isPendingCardPurchase(record)) ? record.dueDate : '') : record?.dueDate ?? monthDueDate(month)} /></label>
-				<label className="finance-field"><span>Categoria *</span><select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required><option value="" disabled>Selecione uma categoria</option>{record && !categories.includes(record.category) && <option value={record.category}>{record.category} (histórica)</option>}{categories.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-				<label className="finance-field"><span>Valor previsto (R$) *</span><input name="plannedAmount" type="number" min="0.01" step="0.01" required value={planned} onChange={(event) => setPlanned(event.target.value)} /></label>
+				<label className="finance-field"><span>Forma de pagamento da compra</span><select name="purchaseMethod" value={method} onChange={(event) => chooseMethod(event.target.value as PurchaseMethod | '')}><option value="">Boleto / A pagar</option><option value="pix">Pix / Banco</option><option value="cash">Dinheiro do Cofre</option><option value="card">Cartão de crédito</option></select></label>
+				{method === 'card' && <label className="finance-field"><span>Cartão *</span><select name="cardCategory" required value={selectedCard} onChange={(event) => chooseCard(event.target.value)}><option value="" disabled>{cards.length ? 'Selecione o cartão' : 'Nenhum cartão cadastrado'}</option>{record?.cardCategory && !cardLabels.includes(record.cardCategory) && <option value={record.cardCategory}>{record.cardCategory} (histórico)</option>}{cards.map((item) => { const label = cardDisplayCategory(item); return <option key={item.id} value={label}>{label} (fecha dia {item.closingDay} · vence {item.dueDay})</option>; })}</select></label>}
+				{onCard && <label className="finance-field"><span>Data da compra *</span><DateInput name="purchaseDate" required value={purchaseDate} onValueChange={choosePurchaseDate} max={localDateKey()} /></label>}
+				{onCard && !record && <label className="finance-field"><span>Parcelas</span><select name="installments" value={installments} onChange={(event) => setInstallments(event.target.value)}>{Array.from({ length: 12 }, (_, idx) => idx + 1).map((n) => <option key={n} value={n}>{n}× {plannedNum > 0 ? `(${money(plannedNum / n)})` : ''}</option>)}</select></label>}
+				<label className="finance-field"><span>{onCard ? (Number(installments) > 1 ? 'Vencimento da 1ª fatura *' : 'Vencimento da fatura *') : method ? 'Data da compra *' : 'Vencimento *'}</span><DateInput key={onCard ? 'statement' : 'expense'} name="dueDate" required min={onCard ? purchaseDate : undefined} value={dueDate} onValueChange={setDueDate} /></label>
+				{isPersonal ? (
+					<label className="finance-field"><span>Categoria</span><input name="category" value={PERSONAL_EXPENSE_CATEGORY} readOnly /></label>
+				) : (
+					<label className="finance-field"><span>Categoria *</span><select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required><option value="" disabled>Selecione uma categoria</option>{record && !selectableCategories.includes(record.category) && <option value={record.category}>{record.category} (histórica)</option>}{selectableCategories.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+				)}
+				<label className="finance-field"><span>{onCard && Number(installments) > 1 ? 'Valor total da compra (R$) *' : 'Valor previsto (R$) *'}</span><input name="plannedAmount" type="number" min="0.01" step="0.01" required value={planned} onChange={(event) => setPlanned(event.target.value)} /></label>
 				<label className="finance-field"><span>Observação</span><textarea name="note" rows={2} defaultValue={record?.note} /></label>
 			</div>
 		</section>
 		<section className="finance-expense-section" aria-labelledby="finance-expense-payments-title">
-			<div className="finance-expense-step"><span>2</span><div><strong id="finance-expense-payments-title">Pagamentos realizados</strong><small>Pix e dinheiro debitam a carteira no dia da compra.</small></div></div>
-			{onCard && <p className="finance-form-hint">A compra entra na fatura desse vencimento. Registre a saída da carteira na aba Faturas quando o pagamento for realizado.</p>}
+			<div className="finance-expense-step"><span>2</span><div><strong id="finance-expense-payments-title">Pagamentos realizados</strong><small>Pix e dinheiro do Cofre debitam a carteira no dia da compra.</small></div></div>
+			{onCard && <p className="finance-form-hint">A compra entra automaticamente na fatura desse vencimento{Number(installments) > 1 ? ` e nas ${Number(installments) - 1} faturas seguintes` : ''}. Registre a saída do Banco ou Cofre na aba Faturas e Cartões quando pagar a fatura.</p>}
 			{!onCard && <><div className="finance-expense-grid">
-				<label className="finance-field"><span>Pago em dinheiro (R$)</span><input name="paidCash" type="number" min="0" step="0.01" value={shownCash} readOnly={Boolean(immediate)} onChange={(event) => setCash(event.target.value)} /></label>
-				<label className="finance-field"><span>Pago pelo banco (R$)</span><input name="paidBank" type="number" min="0" step="0.01" value={shownBank} readOnly={Boolean(immediate)} onChange={(event) => setBank(event.target.value)} /></label>
+				<label className="finance-field"><span>Pago pelo Cofre (R$)</span><input name="paidCash" type="number" min="0" step="0.01" value={shownCash} readOnly={Boolean(immediate)} onChange={(event) => setCash(event.target.value)} /></label>
+				<label className="finance-field"><span>Pago pelo Banco (R$)</span><input name="paidBank" type="number" min="0" step="0.01" value={shownBank} readOnly={Boolean(immediate)} onChange={(event) => setBank(event.target.value)} /></label>
 				<label className="finance-field"><span>Compensado com retidos OYO (R$)</span><input name="paidOyo" type="number" min="0" step="0.01" value={oyo} readOnly={Boolean(immediate)} onChange={(event) => setOyo(event.target.value)} /></label>
 				<label className="finance-field"><span>Data do novo pagamento ou correção</span><DateInput name="paymentDate" defaultValue={month === localDateKey().slice(0, 7) ? localDateKey() : monthDueDate(month)} max={localDateKey()} /></label>
 			</div>
-			<div className="finance-payment-shortcuts"><button type="button" className="finance-button finance-button-soft" disabled={Boolean(immediate) || !Number(planned)} onClick={() => setCash(String(Math.max(0, Number(planned) - Number(bank || 0) - Number(oyo || 0))))}>Quitar em dinheiro</button><button type="button" className="finance-button finance-button-soft" disabled={Boolean(immediate) || !Number(planned)} onClick={() => setBank(String(Math.max(0, Number(planned) - Number(cash || 0) - Number(oyo || 0))))}>Quitar pelo banco</button><span>Pago {money(totalPaid)} · falta {money(Math.max(0, Number(planned || 0) - totalPaid))}</span></div>
+			<div className="finance-payment-shortcuts"><button type="button" className="finance-button finance-button-soft" disabled={Boolean(immediate) || !Number(planned)} onClick={() => setCash(String(Math.max(0, Number(planned) - Number(bank || 0) - Number(oyo || 0))))}>Quitar pelo Cofre</button><button type="button" className="finance-button finance-button-soft" disabled={Boolean(immediate) || !Number(planned)} onClick={() => setBank(String(Math.max(0, Number(planned) - Number(cash || 0) - Number(oyo || 0))))}>Quitar pelo Banco</button><span>Pago {money(totalPaid)} · falta {money(Math.max(0, Number(planned || 0) - totalPaid))}</span></div>
 			<p className="finance-form-hint">Pagamentos anteriores conservam suas datas. Um novo pagamento ou ajuste utiliza a data acima.</p></>}
 			{onCard && record && <><input type="hidden" name="paidCash" value={record.paidCash} /><input type="hidden" name="paidBank" value={record.paidBank} /><input type="hidden" name="paidOyo" value={record.paidOyo ?? 0} /></>}
 			{events.length > 0 && <div className="finance-payment-history"><h3>Histórico de parcelas</h3><p>Corrija a data de uma parcela sem alterar as demais.</p>{events.map((payment) => <div className="finance-payment-event" key={payment.id}><input type="hidden" name="paymentEventId" value={payment.id} /><div><strong>{money(payment.amount)} · {WALLET_LABELS[payment.wallet]}</strong>{payment.amount < 0 && <small>Correção / estorno</small>}{payment.dateSource === 'legacy_due_date' && <small>Data histórica ausente: vencimento utilizado</small>}</div><label className="finance-field"><span>Data desta parcela</span><DateInput name="paymentEventDate" required max={localDateKey()} value={eventDates[payment.id]} onValueChange={(date) => setEventDates((current) => ({ ...current, [payment.id]: date }))} /></label>{payment.dateSource === 'legacy_due_date' && <label className="finance-confirm-date"><input type="checkbox" name="paymentEventConfirmed" value={payment.id} />Confirmar esta data de pagamento</label>}</div>)}</div>}
 		</section>
-		{category === SALARY_ADVANCE_CATEGORY && <section className="finance-expense-section" aria-labelledby="finance-expense-employee-title"><div className="finance-expense-step"><span>3</span><div><strong id="finance-expense-employee-title">Beneficiário e compensação na folha</strong><small>Selecione quem receberá o valor.</small></div></div><label className="finance-field"><span>Competência para descontar na folha *</span><input name="advanceMonth" type="month" required defaultValue={record?.advanceMonth ?? month} /></label><label className="finance-field"><span>Funcionário *</span><select name="employee" required defaultValue={record?.employee ?? ''}><option value="" disabled>Selecione um funcionário</option>{employeeOptions.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>{employeeOptions.length === 0 && <p className="finance-form-hint">Nenhum funcionário ativo no quadro de funcionários.</p>}</section>}
-	</div><ModalFooter saving={saving} error={error} onDismissError={onDismissError} onClose={onClose} submit={record ? 'Salvar despesa e pagamentos' : 'Registrar despesa'} /></form>;
+		{!isPersonal && category === SALARY_ADVANCE_CATEGORY && <section className="finance-expense-section" aria-labelledby="finance-expense-employee-title"><div className="finance-expense-step"><span>3</span><div><strong id="finance-expense-employee-title">Beneficiário e compensação na folha</strong><small>Selecione quem receberá o valor.</small></div></div><label className="finance-field"><span>Competência para descontar na folha *</span><input name="advanceMonth" type="month" required defaultValue={record?.advanceMonth ?? month} /></label><label className="finance-field"><span>Funcionário *</span><select name="employee" required defaultValue={record?.employee ?? ''}><option value="" disabled>Selecione um funcionário</option>{employeeOptions.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>{employeeOptions.length === 0 && <p className="finance-form-hint">Nenhum funcionário ativo no quadro de funcionários.</p>}</section>}
+	</div><ModalFooter saving={saving} error={error} onDismissError={onDismissError} onClose={onClose} submit={record ? 'Salvar despesa e pagamentos' : isPersonal ? 'Registrar retirada / uso pessoal' : 'Registrar despesa'} /></form>;
 }
 
 function TransferForm({ record, month, initialFrom = 'cash', initialTo = 'bank', saving, error, onDismissError, onClose, onSubmit }: { record?: FinanceTransfer; month: string; initialFrom?: FinanceWallet; initialTo?: FinanceWallet; saving: boolean; error: string; onDismissError: () => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>, original?: FinanceTransfer) => void }) {
@@ -922,7 +1059,7 @@ function TransferForm({ record, month, initialFrom = 'cash', initialTo = 'bank',
 function BalancesForm({ balances, saving, error, onDismissError, onClose, onSubmit }: { balances: FinanceBalances; saving: boolean; error: string; onDismissError: () => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
 	return <form data-guard-unsaved onSubmit={onSubmit}><ModalHeader title="Saldos iniciais" onClose={onClose} /><div className="finance-modal-body">
 		<p className="finance-form-hint finance-field-wide">Informe os saldos existentes antes do primeiro lançamento financeiro. Eles são a base do fechamento acumulado.</p>
-		<label className="finance-field"><span>Caixa físico</span><input name="cash" type="number" step="0.01" defaultValue={balances.cash} /></label>
+		<label className="finance-field"><span>Cofre</span><input name="cash" type="number" step="0.01" defaultValue={balances.cash} /></label>
 		<label className="finance-field"><span>Banco</span><input name="bank" type="number" step="0.01" defaultValue={balances.bank} /></label>
 		<label className="finance-field"><span>Pré-pagos retidos antes do histórico</span><input name="oyo" type="number" step="0.01" defaultValue={balances.oyo} /></label>
 		<p className="finance-form-hint finance-field-wide">Informe somente valores anteriores ao histórico. Pré-pagos e repasses já registrados são calculados automaticamente.</p>
@@ -933,7 +1070,7 @@ function CashAdjustmentForm({ record, month, saving, error, onDismissError, onCl
   const [draftId] = useState(() => record?.id ?? id());
   return <form data-guard-unsaved onSubmit={onSubmit}><ModalHeader title={record ? 'Editar ajuste de caixa' : 'Ajuste de caixa por data'} onClose={onClose} /><div className="finance-modal-body">
     <input type="hidden" name="id" value={draftId} />
-    <p className="finance-form-hint finance-field-wide">O valor será somado ao caixa físico a partir da data informada e levado aos meses seguintes. Use um valor negativo para diminuir o saldo. Exemplo: −500,00 em janeiro de 2025 reduz em R$ 500,00 os saldos de janeiro e dos meses seguintes.</p>
+    <p className="finance-form-hint finance-field-wide">O valor será somado ao saldo do cofre a partir da data informada e levado aos meses seguintes. Use um valor negativo para diminuir o saldo. Exemplo: −500,00 em janeiro de 2025 reduz em R$ 500,00 os saldos de janeiro e dos meses seguintes.</p>
     <label className="finance-field"><span>Data do ajuste *</span><DateInput name="date" required defaultValue={record?.date ?? monthDueDate(month)} /></label>
     <label className="finance-field"><span>Valor do ajuste (R$, positivo ou negativo) *</span><input name="amount" type="number" step="0.01" required defaultValue={record?.amount} placeholder="Ex.: -500,00 ou 1000,00" /></label>
     <label className="finance-field finance-field-wide"><span>Motivo *</span><textarea name="note" rows={3} required maxLength={500} defaultValue={record?.note} placeholder="Ex.: acerto do caixa anterior à implantação do sistema" /></label>

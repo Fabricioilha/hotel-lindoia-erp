@@ -1,4 +1,4 @@
-import type { FinanceExpense, FinancePaymentEvent, FinanceWallet, PayrollEntry } from '../types/finance';
+import { expenseCategoryAllocations, type ExpenseCategoryAllocation, type FinanceExpense, type FinancePaymentEvent, type FinanceWallet, type PayrollEntry } from '../types/finance';
 
 export const FINANCE_TIME_ZONE = 'America/Sao_Paulo';
 export const financeCents = (value: number) => Math.round(value * 100);
@@ -117,6 +117,44 @@ export function withExpensePaymentTotals(previous: FinanceExpense | undefined, n
 
 export function withPayrollPaymentTotals(previous: PayrollEntry | undefined, next: PayrollEntry, date: string, operationId: string): PayrollEntry {
   return withPaymentTotals(previous, next, date, operationId, false);
+}
+
+/**
+ * Splits a payment amount (in cents, signed) proportionally across an expense's
+ * category breakdown using largest-remainder rounding so the parts ALWAYS sum
+ * exactly to `amountCents` with zero cent drift.
+ */
+export function splitCentsByExpenseCategories(
+  expense: Pick<FinanceExpense, 'category' | 'plannedAmount' | 'isPersonal' | 'categoryBreakdown'>,
+  amountCents: number,
+): (Omit<ExpenseCategoryAllocation, 'amount'> & { cents: number })[] {
+  const allocations = expenseCategoryAllocations(expense);
+  if (allocations.length <= 1 || amountCents === 0) {
+    const only = allocations[0] ?? { category: expense.category, amount: 0, isPersonal: Boolean(expense.isPersonal) };
+    return [{ category: only.category, isPersonal: Boolean(only.isPersonal), cents: amountCents }];
+  }
+  const weights = allocations.map((item) => Math.max(0, financeCents(item.amount)));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  if (totalWeight <= 0) {
+    return [{ category: expense.category, isPersonal: Boolean(expense.isPersonal), cents: amountCents }];
+  }
+  const sign = amountCents < 0 ? -1 : 1;
+  const absTotal = Math.abs(amountCents);
+  const raw = weights.map((weight, index) => {
+    const exact = (absTotal * weight) / totalWeight;
+    const floor = Math.floor(exact);
+    return { index, floor, rem: exact - floor };
+  });
+  const remaining = absTotal - raw.reduce((sum, item) => sum + item.floor, 0);
+  const sorted = [...raw].sort((a, b) => b.rem - a.rem || a.index - b.index);
+  for (let i = 0; i < remaining; i += 1) {
+    sorted[i % sorted.length].floor += 1;
+  }
+  return allocations.map((alloc, index) => ({
+    category: alloc.category,
+    isPersonal: Boolean(alloc.isPersonal),
+    cents: sign * raw[index].floor,
+  }));
 }
 
 export function expensePaidDate(entry: FinanceExpense): string { return entry.paidDate || entry.dueDate; }

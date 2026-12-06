@@ -73,7 +73,7 @@ export function SaidaCaixa({ userRole }: { userRole: UserRole }) {
         <div className="cx-field">Motivo
           <div className="cx-chips">{CASH_OUT_REASONS.map((item) => <button key={item} type="button" className={`cx-chip ${reason === item ? 'is-on' : ''}`} onClick={() => setReason(item)}>{item}</button>)}</div>
         </div>
-        {reason === MANAGEMENT_COLLECTION_REASON && <p className="cx-muted">O recolhimento reduz o caixa do plantão, mas permanece no caixa físico do hotel: é uma transferência para o cofre, não uma despesa.</p>}
+        {reason === MANAGEMENT_COLLECTION_REASON && <p className="cx-muted">O recolhimento reduz o caixa físico do plantão e transfere o valor para o cofre do hotel: não é uma despesa.</p>}
         <label className="cx-field">Observação (opcional)
           <textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} maxLength={300} placeholder="Ex.: leite, pão e café para o café da manhã" />
         </label>
