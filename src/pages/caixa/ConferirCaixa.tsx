@@ -6,10 +6,10 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { UserRole } from '../../types';
 import { PAYMENT_METHOD_LABELS, incomePaymentWallet, type FinancePaymentMethod } from '../../types/finance';
-import { updateCashOut, updateFrigobarSaleMethod, updateRoomChargePayment, updateStayReceipts } from '../../services/cashEdits';
+import { updateCashOut, updateFrigobarSaleMethod, updateRoomChargePayment, updateRoomChargePayments, updateStayReceipts } from '../../services/cashEdits';
 import { existingStayReceipts } from '../../services/stayReceipts';
 import type { MinibarPaymentMethod } from '../../types/inventory';
-import { CASH_OUT_REASONS, FLOAT_AMOUNT, roomChargePayments, stayPayments, stayTotals, type CashOut, type ReceptionData } from '../../types/reception';
+import { CASH_OUT_REASONS, FLOAT_AMOUNT, isStandaloneBreakfast, roomChargePayments, stayPayments, stayTotals, type CashOut, type ReceptionData } from '../../types/reception';
 import type { FrigobarData } from '../../types/frigobar';
 import { deleteFrigobarSale, emptyFrigobar } from '../../services/frigobarStore';
 import { deleteCashOut, deleteStay, deleteRoomCharge, deleteFloatCheck, emptyReception, localDateKey, saveCashOut, transferOperationalCashRecords } from '../../services/receptionStore';
@@ -222,23 +222,45 @@ export function ConferirCaixa({ userRole }: { userRole: UserRole }) {
     });
   });
   Object.values(data.roomCharges).filter((charge) => (findStaff(staff, charge.attendant, charge.employeeId)?.name ?? charge.attendant) === attendant).forEach((charge) => {
+    const standalone = isStandaloneBreakfast(charge);
+    const qty = Math.max(1, Math.trunc(charge.quantity ?? 1));
     dayOf(shiftDay(charge.createdAt)).entries.push({
       time: charge.createdAt,
       kind: 'room-charge',
       edit: isAdmin ? {
-        title: `Corrigir pagamento do adicional · Quarto ${charge.roomNumber}`,
+        title: standalone ? 'Corrigir café da manhã avulso' : `Corrigir pagamento do adicional · Quarto ${charge.roomNumber}`,
         lines: Object.entries(charge.payments ?? {}).filter(([id]) => !charge.voidedPayments?.[`room-charge-${charge.id}-${id}`])
           .map(([id, payment], index) => ({ id, label: `Pagamento ${index + 1}`, method: payment.method, amount: payment.amount, date: charge.date })),
-        editAmount: false,
+        editAmount: standalone,
         editDate: false,
-        methods: ALL_METHODS,
-        save: async (lines) => { for (const line of lines) await updateRoomChargePayment(charge.id, line.id, line.method); },
+        methods: standalone ? SALE_METHODS : ALL_METHODS,
+        save: async (lines) => {
+          if (standalone) {
+            await updateRoomChargePayments(charge.id, Object.fromEntries(lines.map((line) => [line.id, { method: line.method, amount: line.amount }])));
+            return;
+          }
+          for (const line of lines) await updateRoomChargePayment(charge.id, line.id, line.method);
+        },
       } : undefined,
-      remove: isAdmin ? () => removeRecord('Excluir este adicional do quarto? O financeiro será recalculado e bebidas serão devolvidas ao estoque.', () => deleteRoomCharge(charge)) : undefined,
-      title: `${charge.kind === 'cafe_avulso' ? 'Café da manhã' : charge.kind === 'cama_extra' ? 'Cama extra' : charge.kind === 'bebida' ? (charge.productName ?? 'Bebida') : 'Hóspede extra'} · Quarto ${charge.roomNumber}`,
-      detail: charge.kind === 'bebida'
-        ? `${charge.guestName} · ${charge.quantity ?? 1} unidade(s) em ${charge.days ?? 1} dia(s)`
-        : `${charge.guestName} · ${charge.days ?? 1} dia(s)`,
+      remove: isAdmin ? () => removeRecord(
+        standalone
+          ? 'Excluir esta venda de café da manhã avulso? A receita no Financeiro e a previsão de cafés serão recalculadas.'
+          : 'Excluir este adicional do quarto? O financeiro será recalculado e bebidas serão devolvidas ao estoque.',
+        () => deleteRoomCharge(charge),
+      ) : undefined,
+      title: standalone
+        ? 'Café da manhã avulso · Balcão'
+        : `${charge.kind === 'cafe_avulso' ? 'Café da manhã' : charge.kind === 'cama_extra' ? 'Cama extra' : charge.kind === 'bebida' ? (charge.productName ?? 'Bebida') : 'Hóspede extra'} · Quarto ${charge.roomNumber}`,
+      detail: standalone
+        ? [
+            charge.guestName,
+            `${qty} ${qty === 1 ? 'pessoa' : 'pessoas'}`,
+            charge.validFrom && charge.validFrom !== charge.date ? `para ${charge.validFrom.split('-').reverse().join('/')}` : '',
+            charge.note ?? '',
+          ].filter(Boolean).join(' · ')
+        : charge.kind === 'bebida'
+          ? `${charge.guestName} · ${charge.quantity ?? 1} unidade(s) em ${charge.days ?? 1} dia(s)`
+          : `${charge.guestName} · ${charge.days ?? 1} dia(s)`,
       total: roomChargePayments(charge).reduce((sum, payment) => sum + payment.amount, 0),
       payments: roomChargePayments(charge),
     });

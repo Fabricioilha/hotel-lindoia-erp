@@ -115,31 +115,78 @@ export async function updateStayReceipts(stayId: string, changes: Record<string,
   await update(ref(db), updates, snapshot.versions);
 }
 
-/** Troca a forma de pagamento de uma linha de adicional do quarto. */
-export async function updateRoomChargePayment(chargeId: string, paymentId: string, method: FinancePaymentMethod): Promise<void> {
-  assertMethod(method);
+/** Troca forma de pagamento (e valor, para café avulso) de uma ou mais linhas de adicional. Somente gerência. */
+export async function updateRoomChargePayments(
+  chargeId: string,
+  changes: Record<string, { method: FinancePaymentMethod; amount?: number }>,
+): Promise<void> {
   const chargeRef = ref(db, `${RECEPTION}/roomCharges/${chargeId}`);
   const snapshot = await get(chargeRef);
   if (!snapshot.exists()) throw new Error('Este adicional já foi excluído. Atualize a lista antes de editar.');
   const charge = snapshot.val() as RoomCharge;
-  const payment = charge.payments?.[paymentId];
-  if (!payment) throw new Error('A forma de pagamento deste adicional não existe mais.');
-  const next: RoomCharge = { ...charge, payments: { ...charge.payments, [paymentId]: { ...payment, method } } };
-  const incomeId = `room-charge-${chargeId}-${paymentId}`;
-  const updates: Record<string, unknown> = { [`${RECEPTION}/roomCharges/${chargeId}/payments/${paymentId}`]: next.payments[paymentId] };
+  const nextPayments: RoomCharge['payments'] = { ...(charge.payments ?? {}) };
+  const touchedIds: string[] = [];
+  let amountChanged = false;
+  for (const [paymentId, patch] of Object.entries(changes)) {
+    assertMethod(patch.method);
+    const current = nextPayments[paymentId];
+    if (!current) throw new Error('A forma de pagamento deste adicional não existe mais.');
+    let nextAmount = current.amount;
+    if (patch.amount !== undefined && cents(patch.amount) !== cents(current.amount)) {
+      if (charge.sourceType !== 'avulso') throw new Error('O valor de adicionais vinculados a um quarto não pode ser alterado por aqui.');
+      assertAmount(patch.amount);
+      nextAmount = cents(patch.amount) / 100;
+      amountChanged = true;
+    }
+    nextPayments[paymentId] = { ...current, method: patch.method, amount: nextAmount };
+    touchedIds.push(paymentId);
+  }
+  if (touchedIds.length === 0) return;
+  const activeTotalCents = Object.entries(nextPayments).reduce(
+    (sum, [id, payment]) => (charge.voidedPayments?.[`room-charge-${chargeId}-${id}`] ? sum : sum + cents(payment.amount)),
+    0,
+  );
+  if (amountChanged && activeTotalCents <= 0) throw new Error('O valor total do café avulso precisa ser maior que zero.');
+  const nextAmount = amountChanged ? activeTotalCents / 100 : charge.amount;
+  const units = Math.max(1, Math.trunc(charge.quantity ?? 1)) * Math.max(1, Math.trunc(charge.days ?? 1));
+  const nextDailyRate = amountChanged ? Math.round(activeTotalCents / units) / 100 : charge.dailyRate;
+  const next: RoomCharge = {
+    ...charge,
+    amount: nextAmount,
+    ...(nextDailyRate !== undefined ? { dailyRate: nextDailyRate } : {}),
+    payments: nextPayments,
+  };
+  const updates: Record<string, unknown> = {};
+  for (const paymentId of touchedIds) {
+    updates[`${RECEPTION}/roomCharges/${chargeId}/payments/${paymentId}`] = nextPayments[paymentId];
+  }
+  if (amountChanged) {
+    updates[`${RECEPTION}/roomCharges/${chargeId}/amount`] = nextAmount;
+    if (nextDailyRate !== undefined) updates[`${RECEPTION}/roomCharges/${chargeId}/dailyRate`] = nextDailyRate;
+  }
   const timestamp = new Date().toISOString();
   const before: Record<string, FinanceIncome> = {};
   const after: Record<string, FinanceIncome> = {};
-  const entry = roomChargeFinanceEntries(next)[incomeId];
-  if (entry && !(await readSuppressed())[incomeId]) {
-    const saved = (await get(ref(db, `${FINANCE}/incomes/${incomeId}`))).val() as FinanceIncome | null;
-    const income = { ...entry, createdAt: saved?.createdAt ?? entry.createdAt, updatedAt: timestamp };
-    updates[`${FINANCE}/incomes/${incomeId}`] = income;
-    if (saved) before[incomeId] = saved;
-    after[incomeId] = income;
+  const suppressed = await readSuppressed();
+  const financeEntries = roomChargeFinanceEntries(next);
+  for (const paymentId of touchedIds) {
+    const incomeId = `room-charge-${chargeId}-${paymentId}`;
+    const entry = financeEntries[incomeId];
+    if (entry && !suppressed[incomeId]) {
+      const saved = (await get(ref(db, `${FINANCE}/incomes/${incomeId}`))).val() as FinanceIncome | null;
+      const income = { ...entry, createdAt: saved?.createdAt ?? entry.createdAt, updatedAt: timestamp };
+      updates[`${FINANCE}/incomes/${incomeId}`] = income;
+      if (saved) before[incomeId] = saved;
+      after[incomeId] = income;
+    }
   }
   withAudit(updates, timestamp, { before, after });
   await update(ref(db), updates);
+}
+
+/** Troca a forma de pagamento de uma linha de adicional do quarto. */
+export async function updateRoomChargePayment(chargeId: string, paymentId: string, method: FinancePaymentMethod): Promise<void> {
+  return updateRoomChargePayments(chargeId, { [paymentId]: { method } });
 }
 
 /** Troca a forma de pagamento de uma venda da geladeira já recebida. */

@@ -502,7 +502,16 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     }
     if (!changed) continue;
     const total = Object.entries(newPayments).reduce((sum, [id, payment]) => charge.voidedPayments?.[`room-charge-${charge.id}-${id}`] ? sum : sum + Math.round(payment.amount * 100), 0);
-    if (total > Math.round(charge.amount * 100)) throw new Error('Os pagamentos não podem ultrapassar o valor do adicional.');
+    if (charge.sourceType === 'avulso') {
+      if (total <= 0) throw new Error('O valor do café avulso precisa ser maior que zero.');
+      if (total !== Math.round(charge.amount * 100)) {
+        updates[`erp_geral/recepcao/roomCharges/${charge.id}/amount`] = total / 100;
+        const units = Math.max(1, Math.trunc(charge.quantity ?? 1)) * Math.max(1, Math.trunc(charge.days ?? 1));
+        updates[`erp_geral/recepcao/roomCharges/${charge.id}/dailyRate`] = Math.round(total / units) / 100;
+      }
+    } else if (total > Math.round(charge.amount * 100)) {
+      throw new Error('Os pagamentos não podem ultrapassar o valor do adicional.');
+    }
     for (const [paymentId, payment] of Object.entries(newPayments)) {
       if (JSON.stringify(payment) !== JSON.stringify(charge.payments?.[paymentId])) updates[`erp_geral/recepcao/roomCharges/${charge.id}/payments/${paymentId}`] = payment;
     }

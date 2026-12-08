@@ -11,6 +11,7 @@ import { useManagerTheme } from '../../services/useManagerTheme';
 import './sidebar.css';
 
 const ReceptionModal = lazy(() => import('../../pages/caixa/CaixaRecepcao').then((module) => ({ default: module.CaixaRecepcao })));
+const StandaloneBreakfastModal = lazy(() => import('../reception/StandaloneBreakfastModal').then((module) => ({ default: module.StandaloneBreakfastModal })));
 
 const ICONS: Record<string, string> = {
   home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',
@@ -32,13 +33,14 @@ const ICONS: Record<string, string> = {
   chart: 'M4 4v16h16M8 16v-3M12 16V9M16 16V6M20 16v-5',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
   moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z',
+  coffee: 'M4 9h13v7a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM17 11h2a2 2 0 0 1 0 4h-2M8 5V3m5 2V3',
 };
 
 function Icon({ name }: { name: string }) {
   return <svg className="app-nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 }
 
-interface NavEntry { to: string; label: string; icon: string; end?: boolean; receptionKind?: 'hospede' | 'periodo' }
+interface NavEntry { to: string; label: string; icon: string; end?: boolean; receptionKind?: 'hospede' | 'periodo'; modalAction?: 'cafe-avulso' }
 interface NavGroup { id: string; title: string; items: NavEntry[] }
 
 function groupsFor(isAdmin: boolean): NavGroup[] {
@@ -48,6 +50,7 @@ function groupsFor(isAdmin: boolean): NavGroup[] {
       { to: '/recepcao?novo=hospede', label: 'Adicionar hóspede', icon: 'bed', receptionKind: 'hospede' },
       { to: '/recepcao?novo=rotativo', label: 'Adicionar rotativo', icon: 'clock', receptionKind: 'periodo' },
       { to: '/vendas', label: 'Geladeira', icon: 'cart' },
+      { to: '#cafe-avulso', label: 'Café avulso', icon: 'coffee', modalAction: 'cafe-avulso' },
       { to: '/saida-caixa', label: 'Saída de caixa', icon: 'dollar' },
       { to: '/conferir-caixa', label: 'Conferir caixa', icon: 'receipt' },
     ] },
@@ -96,6 +99,7 @@ export function AppShell({ userRole, onLogout }: { userRole: UserRole; onLogout:
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [receptionKind, setReceptionKind] = useState<'hospede' | 'periodo' | null>(null);
+  const [breakfastOpen, setBreakfastOpen] = useState(false);
   const [receptionNotice, setReceptionNotice] = useState('');
   const receptionTrigger = useRef<HTMLButtonElement | null>(null);
   const isAdmin = userRole === 'admin';
@@ -128,6 +132,10 @@ export function AppShell({ userRole, onLogout }: { userRole: UserRole; onLogout:
                 <button key={item.to} type="button" className="app-nav-item" title={item.label} aria-label={item.label} aria-haspopup="dialog" onClick={(event) => { receptionTrigger.current = event.currentTarget; setReceptionNotice(''); setReceptionKind(item.receptionKind!); }}>
                   <Icon name={item.icon} /><span className="app-nav-label">{item.label}</span>
                 </button>
+              ) : item.modalAction === 'cafe-avulso' ? (
+                <button key={item.to} type="button" className="app-nav-item" title={item.label} aria-label={item.label} aria-haspopup="dialog" onClick={(event) => { receptionTrigger.current = event.currentTarget; setReceptionNotice(''); setBreakfastOpen(true); }}>
+                  <Icon name={item.icon} /><span className="app-nav-label">{item.label}</span>
+                </button>
               ) : (
                 <Link key={item.to} to={item.to} className={`app-nav-item ${isActiveItem(item, location.pathname, location.search) ? 'is-active' : ''}`} title={item.label}>
                   <Icon name={item.icon} /><span className="app-nav-label">{item.label}</span>
@@ -152,6 +160,7 @@ export function AppShell({ userRole, onLogout }: { userRole: UserRole; onLogout:
         <DutyContext.Provider value={duty}><SidebarSlotContext.Provider value={slot}><ShiftEndBanner />{!isAdmin && <FloatCheckGate />}<Outlet />
           {receptionNotice && <div className="app-reception-notice" role="status">{receptionNotice}<button type="button" onClick={() => setReceptionNotice('')} aria-label="Fechar confirmação">×</button></div>}
           {receptionKind && <Suspense fallback={<div className="app-reception-loading" role="status">Carregando formulário...</div>}><ReceptionModal userRole={userRole} modalOnly initialKind={receptionKind} onModalClose={(message) => { setReceptionKind(null); setReceptionNotice(message ?? ''); receptionTrigger.current?.focus(); }} /></Suspense>}
+          {breakfastOpen && <Suspense fallback={<div className="app-reception-loading" role="status">Abrindo café avulso...</div>}><StandaloneBreakfastModal attendant={isAdmin ? 'Gerência' : duty.attendant} onClose={() => { setBreakfastOpen(false); receptionTrigger.current?.focus(); }} onSaved={(message) => { setBreakfastOpen(false); setReceptionNotice(message); receptionTrigger.current?.focus(); }} /></Suspense>}
         </SidebarSlotContext.Provider></DutyContext.Provider>
       </div>
     </div>

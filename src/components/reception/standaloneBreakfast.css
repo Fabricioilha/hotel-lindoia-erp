@@ -1,0 +1,418 @@
+.sbm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: clamp(10px, 2.5vw, 24px);
+}
+
+.sbm-dialog {
+  --dialog-max-width: 600px;
+  display: grid;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.sbm-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px 16px;
+  background: var(--modal-navy, #142b4d);
+  color: #fff;
+}
+
+.sbm-header-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.sbm-eyebrow {
+  margin: 0;
+  color: #f6c96c;
+  font-size: 0.6875rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sbm-header h2 {
+  margin: 0 !important;
+  color: #fff !important;
+  font-size: 1.35rem !important;
+  font-weight: 750 !important;
+}
+
+.sbm-header p:last-child {
+  margin: 0;
+  color: #cbd8ea;
+  font-size: 0.8125rem !important;
+}
+
+.sbm-close {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 8px;
+  color: #fff;
+  background: rgb(255 255 255 / 10%);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sbm-close:hover:not(:disabled) {
+  background: rgb(255 255 255 / 20%);
+}
+
+.sbm-body {
+  display: grid;
+  gap: 14px;
+  padding: 18px 24px;
+}
+
+.sbm-error {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #ebb8b2;
+  border-left: 4px solid #c52e43;
+  border-radius: 8px;
+  color: #84231e;
+  background: #fff2f0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.sbm-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.sbm-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sbm-field > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #243b57;
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.sbm-field input,
+.sbm-field select {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid #96a8be;
+  border-radius: 9px;
+  color: #162943;
+  background: #fff;
+  font: inherit;
+  font-size: 0.9375rem;
+}
+
+.sbm-field input:focus,
+.sbm-field select:focus {
+  outline: 2px solid #2b6cb0;
+  outline-offset: 1px;
+}
+
+.sbm-reset-rate {
+  padding: 0;
+  border: 0;
+  color: #1d5796;
+  background: transparent;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sbm-stepper {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 42px;
+  align-items: stretch;
+  border: 1px solid #96a8be;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.sbm-stepper button {
+  border: 0;
+  color: #142b4d;
+  background: #eef3f9;
+  font-size: 1.15rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.sbm-stepper button:hover:not(:disabled) {
+  background: #dde7f3;
+}
+
+.sbm-stepper button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sbm-stepper input {
+  border: 0;
+  border-radius: 0;
+  text-align: center;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.sbm-date-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sbm-chip {
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid #9eb0c4;
+  border-radius: 8px;
+  color: #29415f;
+  background: #fff;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sbm-chip.is-active {
+  border-color: #142b4d;
+  color: #fff;
+  background: #142b4d;
+}
+
+.sbm-date-input {
+  flex: 1 1 148px;
+  min-width: 148px;
+}
+
+.sbm-methods {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sbm-method-btn {
+  min-height: 42px;
+  padding: 6px 8px;
+  border: 1px solid #9eb0c4;
+  border-radius: 9px;
+  color: #243b57;
+  background: #fff;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.sbm-method-btn:hover {
+  border-color: #466c99;
+  background: #f2f7fd;
+}
+
+.sbm-method-btn.is-active {
+  border-color: #1f7a4a;
+  color: #fff;
+  background: #1f7a4a;
+}
+
+.sbm-split-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: #243b57;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sbm-split-toggle input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.sbm-split-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  padding: 12px 14px;
+  border: 1px dashed #8da2ba;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 62%);
+}
+
+.sbm-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border: 1px solid #d5c197;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #fffdf6 0%, #fef5df 100%);
+}
+
+.sbm-summary-meta {
+  display: grid;
+  gap: 2px;
+}
+
+.sbm-summary-meta strong {
+  color: #4a3109;
+  font-size: 0.875rem;
+}
+
+.sbm-summary-meta small {
+  color: #7c581d;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.sbm-summary-total {
+  color: #142b4d;
+  font-size: 1.45rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.sbm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid #cbd6e4;
+  background: #dfe7f1;
+}
+
+.sbm-secondary,
+.sbm-primary {
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.sbm-secondary {
+  border: 1px solid #96a8be;
+  color: #243b57;
+  background: #fff;
+}
+
+.sbm-secondary:hover:not(:disabled) {
+  background: #f4f7fb;
+}
+
+.sbm-primary {
+  border: 1px solid #155c37;
+  color: #fff;
+  background: #1f7a4a;
+}
+
+.sbm-primary:hover:not(:disabled) {
+  background: #18623b;
+}
+
+.sbm-primary:disabled,
+.sbm-secondary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .sbm-row-2,
+  .sbm-split-box {
+    grid-template-columns: 1fr;
+  }
+  .sbm-methods {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ===== DARK-GLASS (sessões autenticadas) ===== */
+:where(html[data-manager-theme="dark-glass"]) .sbm-field > span,
+:where(html[data-manager-theme="dark-glass"]) .sbm-split-toggle {
+  color: var(--dg-text);
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-field input,
+:where(html[data-manager-theme="dark-glass"]) .sbm-field select,
+:where(html[data-manager-theme="dark-glass"]) .sbm-stepper,
+:where(html[data-manager-theme="dark-glass"]) .sbm-chip,
+:where(html[data-manager-theme="dark-glass"]) .sbm-method-btn,
+:where(html[data-manager-theme="dark-glass"]) .sbm-secondary {
+  border-color: var(--dg-border-strong);
+  color: var(--dg-text);
+  background: var(--dg-input-bg);
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-stepper button {
+  color: var(--dg-text);
+  background: var(--dg-surface);
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-chip.is-active {
+  border-color: #3b82f6;
+  color: #fff;
+  background: #2563eb;
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-method-btn.is-active {
+  border-color: #22c55e;
+  color: #fff;
+  background: #15803d;
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-split-box {
+  border-color: var(--dg-border-strong);
+  background: var(--dg-surface-inset);
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-summary {
+  border-color: rgb(245 158 11 / 38%);
+  background: rgb(180 83 9 / 20%);
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-summary-meta strong,
+:where(html[data-manager-theme="dark-glass"]) .sbm-summary-total {
+  color: #fef3c7;
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-summary-meta small {
+  color: #fcd34d;
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-reset-rate {
+  color: #93c5fd;
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-footer {
+  border-top-color: var(--dg-border);
+  background: var(--dg-surface-inset);
+}
+:where(html[data-manager-theme="dark-glass"]) .sbm-error {
+  border-color: rgb(248 113 113 / 45%);
+  color: #fecaca;
+  background: rgb(127 29 29 / 40%);
+}
+/* ===== /DARK-GLASS ===== */

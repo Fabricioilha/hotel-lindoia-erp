@@ -501,6 +501,40 @@ export async function saveRoomCharge(charge: RoomCharge): Promise<void> {
   charge = { ...charge, ...staffReference(charge.attendant) };
   const paymentLines = Object.values(charge.payments ?? {});
   const paidAmount = Math.round(paymentLines.reduce((total, payment) => total + payment.amount, 0) * 100) / 100;
+  const isAvulso = charge.sourceType === 'avulso' && charge.kind === 'cafe_avulso';
+  if (isAvulso) {
+    const qty = charge.quantity ?? 1;
+    const days = charge.days ?? 1;
+    const validFrom = charge.validFrom ?? charge.date;
+    const validThrough = charge.validThrough ?? validFrom;
+    if (!charge.id || !charge.guestName.trim() || !charge.attendant.trim()
+      || !Number.isFinite(charge.amount) || charge.amount <= 0 || paymentLines.length === 0
+      || paymentLines.some((payment) => !Number.isFinite(payment.amount) || payment.amount <= 0)
+      || paidAmount !== Math.round(charge.amount * 100) / 100
+      || !Number.isInteger(qty) || qty < 1 || !Number.isInteger(days) || days < 1
+      || !isFinanceDateKey(charge.date) || !isFinanceDateKey(validFrom) || !isFinanceDateKey(validThrough)
+      || validFrom > validThrough) {
+      throw new Error('Informe o cliente, a quantidade, a data, o valor e a forma completa de pagamento do café avulso.');
+    }
+    const normalized: RoomCharge = {
+      ...charge,
+      roomNumber: '',
+      sourceId: 'avulso',
+      guestName: charge.guestName.trim(),
+      quantity: qty,
+      days,
+      validFrom,
+      validThrough,
+      ...(charge.note?.trim() ? { note: charge.note.trim() } : {}),
+    };
+    if (!normalized.note) delete normalized.note;
+    const chargeRef = ref(db, `${PATH}/roomCharges/${normalized.id}`);
+    if ((await get(chargeRef)).exists()) return;
+    await withStockProductLocks([`charge-${normalized.id}`], async () => {
+      if (!(await get(chargeRef)).exists()) await set(chargeRef, normalized);
+    });
+    return;
+  }
   if (!charge.id || !charge.roomNumber.trim() || !charge.sourceId.trim() || !charge.guestName.trim()
     || !Number.isFinite(charge.amount) || charge.amount <= 0 || paymentLines.length === 0
     || paymentLines.some((payment) => !Number.isFinite(payment.amount) || payment.amount <= 0)

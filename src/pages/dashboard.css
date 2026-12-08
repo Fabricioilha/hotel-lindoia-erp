@@ -919,6 +919,84 @@ html body .dashboard-tool-modal--wide .dashboard-tool-modal-content {
   font-family: var(--modal-font);
 }
 
+/* Botão equilibrado de Café Avulso (visível sem desconfigurar os cards 3x3) */
+.dashboard-welcome-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.dashboard-employee-heading-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dashboard-employee-heading-right .dashboard-price-suggestions {
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.dashboard-breakfast-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid #d9b672;
+  border-radius: 10px;
+  color: #6b4209;
+  background: linear-gradient(180deg, #fffdf7 0%, #fef4de 100%);
+  box-shadow: 0 2px 6px rgb(138 89 15 / 10%);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 750;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.dashboard-breakfast-trigger.is-compact {
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+}
+
+.dashboard-breakfast-trigger svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: #b47214;
+}
+
+.dashboard-breakfast-trigger.is-compact svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
+
+.dashboard-breakfast-trigger:hover:not(:disabled) {
+  border-color: #be892d;
+  background: linear-gradient(180deg, #fffaf0 0%, #fdecc8 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgb(138 89 15 / 16%);
+}
+
+.dashboard-breakfast-trigger:focus-visible {
+  outline: 2px solid #c88a1e;
+  outline-offset: 2px;
+}
+
+.dashboard-breakfast-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* ===== DARK-GLASS (sessões autenticadas) =====
    Espelho escopado das regras claras acima para o tema escuro "Dark Glassmorphism".
    As regras são ativadas pelo tema noite em qualquer sessão autenticada. */
@@ -1603,5 +1681,18 @@ html[data-manager-theme="dark-glass"] body .dashboard-tool-modal--wide {
 }
 :where(html[data-manager-theme="dark-glass"]) .quick-checkout-confirm p {
   color: #fde68a;
+}
+:where(html[data-manager-theme="dark-glass"]) .dashboard-breakfast-trigger {
+  border-color: rgb(245 158 11 / 42%);
+  color: #fde68a;
+  background: rgb(180 83 9 / 24%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 26%);
+}
+:where(html[data-manager-theme="dark-glass"]) .dashboard-breakfast-trigger svg {
+  color: #fbbf24;
+}
+:where(html[data-manager-theme="dark-glass"]) .dashboard-breakfast-trigger:hover:not(:disabled) {
+  border-color: rgb(251 191 36 / 68%);
+  background: rgb(217 119 6 / 34%);
 }
 /* ===== /DARK-GLASS ===== */

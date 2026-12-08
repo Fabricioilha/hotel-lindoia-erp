@@ -11,7 +11,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAttendant } from '../services/useAttendant';
 import type { UserRole } from '../types';
 import { subscribeDashboardHousekeeping, subscribeCurrentReservationDirectory, subscribeReservationCollections, subscribeRoomCategories, subscribeRoomDirectory, syncReservationCollections, setRoomMaintenanceBlock, type DashboardHousekeepingData } from '../services/housekeepingStore';
-import { breakfastForecastDay, breakfastsOnDate } from '../services/breakfastForecast';
+import { breakfastBreakdownOnDate, breakfastForecastDay } from '../services/breakfastForecast';
 import { guestStayOccupiesToday, hotelOccupancySummary, occupiedRoomNumbers, reservationRotativoEndTimestamp, rotativoEndTimestamp } from '../services/reservationAnalytics';
 import { subscribeRoomAddOnInventory } from '../services/frigobarStore';
 import { convertRotativoToDaily, emptyReception, localDateKey, saveRoomCharge, confirmStayArrival, subscribeReceptionBoard, subscribeReceptionRates } from '../services/receptionStore';
@@ -36,6 +36,7 @@ const CleaningModalPage = lazy(() => import('./limpeza/ControleLimpeza').then((m
 const StockOutputModalPage = lazy(() => import('./saidas/SaidaProdutos').then((module) => ({ default: module.SaidaProdutos })));
 const ScheduleModalPage = lazy(() => import('./escala/Escala').then((module) => ({ default: module.Escala })));
 const ManagerRoomDialog = lazy(() => import('../components/ManagerRoomDialog').then((module) => ({ default: module.ManagerRoomDialog })));
+const StandaloneBreakfastModal = lazy(() => import('../components/reception/StandaloneBreakfastModal').then((module) => ({ default: module.StandaloneBreakfastModal })));
 
 type DashboardTool = 'geladeira' | 'saida-caixa' | 'limpeza' | 'estoque' | 'escala';
 
@@ -62,6 +63,7 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
   const [activeTool, setActiveTool] = useState<DashboardTool | null>(null);
   const [quickReceptionKind, setQuickReceptionKind] = useState<StayKind | null>(null);
   const [quickCheckoutOpen, setQuickCheckoutOpen] = useState(false);
+  const [standaloneBreakfastOpen, setStandaloneBreakfastOpen] = useState(false);
   const [housekeeping, setHousekeeping] = useState<DashboardHousekeepingData>({ rooms: {}, reservations: {}, cleaningLogs: {} });
   const [inventoryProducts, setInventoryProducts] = useState<Record<string, StockProduct>>({});
   const [metricsLoadedKey, setMetricsLoadedKey] = useState('');
@@ -344,7 +346,7 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
   const occupancy = hotelOccupancySummary(housekeeping, metricDate, { stays: boardStays, rooms: receptionRooms });
   const breakfastDay = breakfastForecastDay(metricDate);
   const breakfastForecast = userRole === 'admin' && boardReceptionLoaded && boardReservationsLoaded && !metricsError
-    ? breakfastsOnDate(breakfastDay.date, boardStays, housekeeping.reservations, roomCharges)
+    ? breakfastBreakdownOnDate(breakfastDay.date, boardStays, housekeeping.reservations, roomCharges)
     : null;
   const occupiedNumbers = occupiedRoomNumbers(housekeeping, boardStays, metricDate);
   const lowStockCount = Object.values(inventoryProducts).filter((product) => {
@@ -422,10 +424,21 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
             <h1>Visão operacional</h1>
             <p>Acesse os serviços do hotel e acompanhe a operação.</p>
           </div>
-          {userRole === 'admin' && <Link to="/financeiro/relatorios" className="dashboard-reports-link inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-sm">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4v16h18M6 15l4-5 4 3 6-7m-4 0h4v4" /></svg>
-            Relatórios e gráficos <span aria-hidden="true">→</span>
-          </Link>}
+          {userRole === 'admin' && <div className="dashboard-welcome-actions">
+            <button
+              type="button"
+              className="dashboard-breakfast-trigger"
+              aria-haspopup="dialog"
+              onClick={() => setStandaloneBreakfastOpen(true)}
+            >
+              <BreakfastIcon />
+              <span>Café avulso</span>
+            </button>
+            <Link to="/financeiro/relatorios" className="dashboard-reports-link inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-sm">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4v16h18M6 15l4-5 4 3 6-7m-4 0h4v4" /></svg>
+              Relatórios e gráficos <span aria-hidden="true">→</span>
+            </Link>
+          </div>}
         </section>
 
         {cashCollectionError && <div className="notice notice-error" role="alert">{cashCollectionError}</div>}
@@ -508,7 +521,16 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
         {displayedNotice && <div key={displayedNotice.id} className="dashboard-toast" role="status"><span aria-hidden="true">✓</span>{displayedNotice.message}</div>}
 
         {userRole === 'admin' && <section className="dashboard-metrics" aria-label="Indicadores operacionais">
-          <MetricCard title={`Cafés da manhã · ${breakfastDay.isTomorrow ? 'amanhã' : 'hoje'}`} value={breakfastForecast === null ? '—' : String(breakfastForecast)} detail={metricsError ? 'Dados indisponíveis' : breakfastForecast === null ? 'Carregando hospedagens e reservas' : `${breakfastDay.date.split('-').reverse().join('/')} · ${breakfastDay.isTomorrow ? 'previsão para o pedido da padaria' : `serviço até ${HOTEL_BREAKFAST_END_TIME}`}`} tone="gold" />
+          <MetricCard
+            title={`Cafés da manhã · ${breakfastDay.isTomorrow ? 'amanhã' : 'hoje'}`}
+            value={breakfastForecast === null ? '—' : String(breakfastForecast.total)}
+            detail={metricsError
+              ? 'Dados indisponíveis'
+              : breakfastForecast === null
+                ? 'Carregando hospedagens e reservas'
+                : `${breakfastDay.date.split('-').reverse().join('/')}${breakfastForecast.walkIns > 0 ? ` · ${breakfastForecast.guests} hósp. + ${breakfastForecast.walkIns} avulso${breakfastForecast.walkIns === 1 ? '' : 's'}` : ''} · ${breakfastDay.isTomorrow ? 'previsão para o pedido da padaria' : `serviço até ${HOTEL_BREAKFAST_END_TIME}`}`}
+            tone="gold"
+          />
           {checkoutMetric}
           <MetricCard title="Ocupação atual" value={valueOrLoading(occupancy.occupancyRate === null ? '—' : `${occupancy.occupancyRate}%`)} detail={detailOrLoading(occupancy.usableRooms ? `${occupancy.occupiedRooms} de ${occupancy.usableRooms} quartos utilizáveis` : 'Cadastre os quartos')} tone="blue" />
           <MetricCard title="Prontos para hospedagem" value={valueOrLoading(readyRooms)} detail={detailOrLoading('Limpos, livres e sem bloqueio de manutenção')} tone="green" />
@@ -531,9 +553,22 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
         {userRole !== 'admin' && <section className="dashboard-modules dashboard-employee-modules" aria-label="O que você quer fazer?">
           <div className="dashboard-section-heading">
             <div><p className="dashboard-eyebrow">PLANTÃO</p><h2>O que você quer fazer?</h2></div>
-            {priceSuggestionSummary && <small className="dashboard-price-suggestions" title={`Sugestões de diária para hoje${todayHoliday ? ` · ${todayHoliday}` : ''}: ${priceSuggestionSummary}`} aria-label={`Sugestões de diária para hoje: ${priceSuggestionSummary}`}>
-              Diárias hoje{todayHoliday ? ` · ${todayHoliday}` : ''}: {priceSuggestionSummary}
-            </small>}
+            <div className="dashboard-employee-heading-right">
+              {priceSuggestionSummary && <small className="dashboard-price-suggestions" title={`Sugestões de diária para hoje${todayHoliday ? ` · ${todayHoliday}` : ''}: ${priceSuggestionSummary}`} aria-label={`Sugestões de diária para hoje: ${priceSuggestionSummary}`}>
+                Diárias hoje{todayHoliday ? ` · ${todayHoliday}` : ''}: {priceSuggestionSummary}
+              </small>}
+              <button
+                type="button"
+                className="dashboard-breakfast-trigger is-compact"
+                aria-haspopup="dialog"
+                disabled={!attendant}
+                title={attendant ? 'Registrar venda de café da manhã avulso (balcão / não hóspede)' : 'Nenhum plantonista escalado neste horário'}
+                onClick={() => setStandaloneBreakfastOpen(true)}
+              >
+                <BreakfastIcon />
+                <span>Café avulso</span>
+              </button>
+            </div>
           </div>
           <div className="action-grid">
             <ActionCard tone="blue" icon="bed" title="Adicionar Hóspede" onClick={() => setQuickReceptionKind('hospede')} />
@@ -596,6 +631,18 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
           </div>
         </section>}
       </main>
+
+      {standaloneBreakfastOpen && <Suspense fallback={<div className="reception-overlay" role="status">Abrindo café avulso…</div>}>
+        <StandaloneBreakfastModal
+          attendant={salesActor}
+          defaultRate={receptionRates.addOnRates.breakfast}
+          onClose={() => setStandaloneBreakfastOpen(false)}
+          onSaved={(message) => {
+            setStandaloneBreakfastOpen(false);
+            showTemporaryNotice(message);
+          }}
+        />
+      </Suspense>}
 
       {quickReceptionKind && <Suspense fallback={<div className="reception-overlay" role="status">Abrindo cadastro…</div>}>
         <ReceptionQuickForm

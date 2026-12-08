@@ -1,5 +1,5 @@
 import type { ReservationDirectoryEntry } from '../types/housekeeping';
-import { stayBreakfastCountOnDate, type GuestStay, type RoomCharge } from '../types/reception';
+import { isStandaloneBreakfast, roomChargePayments, stayBreakfastCountOnDate, type GuestStay, type RoomCharge } from '../types/reception';
 import { reservationGuestCount, stayCheckOutDate } from './reservationAnalytics';
 import { hotelClock, HOTEL_BREAKFAST_END_TIME } from './hotelSchedule';
 
@@ -11,12 +11,18 @@ export function breakfastForecastDay(now: Date) {
   return { date: tomorrow.toISOString().slice(0, 10), isTomorrow: true };
 }
 
-export function breakfastsOnDate(
+export interface BreakfastForecastBreakdown {
+  guests: number;
+  walkIns: number;
+  total: number;
+}
+
+export function breakfastBreakdownOnDate(
   date: string,
   stays: Record<string, GuestStay>,
   reservations: Record<string, ReservationDirectoryEntry>,
   charges: Record<string, RoomCharge>,
-): number {
+): BreakfastForecastBreakdown {
   const rooms = new Map<string, { start: string; source: string; included: number }>();
   const add = (roomNumber: string, start: string, end: string, source: string, included: number) => {
     const room = roomNumber.trim();
@@ -38,8 +44,28 @@ export function breakfastsOnDate(
   }
 
   const eligibleSources = new Set([...rooms.values()].map((room) => room.source));
-  const extras = Object.values(charges).filter((charge) => charge.kind === 'cafe_avulso'
-    && eligibleSources.has(charge.sourceType + ':' + charge.sourceId)
-    && (charge.validFrom ?? charge.date) <= date && date <= (charge.validThrough ?? charge.date));
-  return [...rooms.values()].reduce((total, room) => total + room.included, extras.length);
+  let guestExtras = 0;
+  let walkIns = 0;
+  for (const charge of Object.values(charges)) {
+    if (charge.kind !== 'cafe_avulso') continue;
+    if ((charge.validFrom ?? charge.date) > date || date > (charge.validThrough ?? charge.date)) continue;
+    if (charge.payments && Object.keys(charge.payments).length > 0 && roomChargePayments(charge).length === 0) continue;
+    const qty = Math.max(1, Math.trunc(charge.quantity ?? 1));
+    if (isStandaloneBreakfast(charge)) {
+      walkIns += qty;
+    } else if (eligibleSources.has(charge.sourceType + ':' + charge.sourceId)) {
+      guestExtras += qty;
+    }
+  }
+  const guests = [...rooms.values()].reduce((total, room) => total + room.included, guestExtras);
+  return { guests, walkIns, total: guests + walkIns };
+}
+
+export function breakfastsOnDate(
+  date: string,
+  stays: Record<string, GuestStay>,
+  reservations: Record<string, ReservationDirectoryEntry>,
+  charges: Record<string, RoomCharge>,
+): number {
+  return breakfastBreakdownOnDate(date, stays, reservations, charges).total;
 }

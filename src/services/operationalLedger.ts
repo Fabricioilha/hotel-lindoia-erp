@@ -113,9 +113,24 @@ export function withOyoFeeExpenses(data: FinanceData, stays = data.stays ?? {}):
 
 export function roomChargeFinanceEntries(charge: RoomCharge): Record<string, FinanceIncome> {
   const category = charge.kind === 'cafe_avulso' ? 'Café' : charge.kind === 'cama_extra' ? 'Cama extra' : charge.kind === 'bebida' ? 'Consumo' : 'Adicional de hóspede';
-  const description = charge.kind === 'bebida' ? `${charge.productName ?? 'Bebida'} × ${charge.quantity ?? 1}` : `${category} × ${charge.days ?? 1} dia(s) · ${charge.guestName}`;
+  const isAvulso = charge.kind === 'cafe_avulso' && charge.sourceType === 'avulso';
+  const qty = Math.max(1, Math.trunc(charge.quantity ?? 1));
+  const description = isAvulso
+    ? `Café avulso × ${qty} ${qty === 1 ? 'pessoa' : 'pessoas'} · ${charge.guestName}`
+    : charge.kind === 'bebida'
+      ? `${charge.productName ?? 'Bebida'} × ${charge.quantity ?? 1}`
+      : `${category} × ${charge.days ?? 1} dia(s) · ${charge.guestName}`;
+  const note = isAvulso
+    ? [
+        'Avulso / Balcão',
+        charge.guestName,
+        charge.validFrom && charge.validFrom !== charge.date ? `Café em ${charge.validFrom.split('-').reverse().join('/')}` : '',
+        charge.note,
+        `Plantão ${charge.attendant}`,
+      ].filter(Boolean).join(' · ')
+    : `Quarto ${charge.roomNumber} · ${charge.guestName} · Plantão ${charge.attendant}`;
   return Object.fromEntries(Object.entries(charge.payments ?? {}).filter(([id]) => !charge.voidedPayments?.[`room-charge-${charge.id}-${id}`]).map(([paymentId, payment]) => {
-    const entry = income(`room-charge-${charge.id}-${paymentId}`, charge.date, category, description, payment.amount, payment.method, `Quarto ${charge.roomNumber} · ${charge.guestName} · Plantão ${charge.attendant}`, charge.createdAt);
+    const entry = income(`room-charge-${charge.id}-${paymentId}`, charge.date, category, description, payment.amount, payment.method, note, charge.createdAt);
     return [entry.id, entry];
   }));
 }

@@ -145,7 +145,7 @@ export interface RoomCharge {
   voidedPayments?: Record<string, boolean>;
   id: string;
   roomNumber: string;
-  sourceType: 'stay' | 'reservation';
+  sourceType: 'stay' | 'reservation' | 'avulso';
   sourceId: string;
   kind: RoomChargeKind;
   guestName: string;
@@ -155,12 +155,17 @@ export interface RoomCharge {
   quantity?: number;
   productId?: string;
   productName?: string;
+  note?: string;
   date: string;
   payments: Record<string, RoomChargePayment>;
   attendant: string;
   createdAt: string;
   validFrom?: string;
   validThrough?: string;
+}
+
+export function isStandaloneBreakfast(charge: Pick<RoomCharge, 'kind' | 'sourceType'>): boolean {
+  return charge.kind === 'cafe_avulso' && charge.sourceType === 'avulso';
 }
 
 export interface CashOut {
