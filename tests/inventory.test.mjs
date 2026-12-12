@@ -110,6 +110,39 @@ test('concurrent reception receipts cannot overpay a stay and preserve the store
   await reception.saveStayReceipt('s', { ...receipt, id: paid.id });
   assert.equal(Object.keys(db.state.erp_geral.recepcao.stays.s.receipts).length, 1);
 });
+
+test('saveStayReceipt succeeds when backend returns stay keys in different order between reads', async () => {
+  const db = offlineStore();
+  db.state.roles.user.role = 'viewer';
+  db.state.erp_geral.recepcao = {
+    stays: {
+      s308: {
+        id: 's308', kind: 'hospede', checkInDate: '2026-12-11', checkOutDate: '2026-12-13',
+        nights: 2, dailyRate: 185.81, lodgingTotal: 371.62, dailyMethod: 'pix',
+        roomNumber: '308', guestName: 'Rafael', attendant: 'Luana', status: 'hospedado',
+        hasBreakfast: false, breakfastRate: 0, taxAmount: 26.01, taxMethod: 'pix',
+        extras: [], note: '', createdAt: '2026-12-11T19:42:21Z',
+        receiptsInitialized: true, receipts: {},
+      },
+    },
+  };
+  const reverseKeys = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).reverse().map((key) => [key, reverseKeys(value[key])]));
+  };
+  const originalRunTx = db.database.runTransaction;
+  db.database.runTransaction = (reference, transform) =>
+    originalRunTx(reference, (current) => transform(reverseKeys(current)));
+
+  const reception = db.load('src/services/receptionStore.ts');
+  await reception.saveStayReceipt('s308', {
+    id: 'recepcao-s308-pix-late', amount: 397.63, method: 'pix', date: '2026-12-11', attendant: 'Luana',
+  });
+  const saved = db.state.erp_geral.recepcao.stays.s308;
+  assert.equal(Object.keys(saved.receipts).length, 2);
+  const totalPaid = Object.values(saved.receipts).reduce((sum, item) => sum + item.amount, 0);
+  assert.equal(Math.round(totalPaid * 100), 39763);
+});
 const movementInput = (id, type, quantity, fromLocation, toLocation = '') => ({ id, productId: 'water', type, quantity, fromLocation, toLocation, unitPrice: 2, reference: '', note: '', actor: 'Gerência', createdAt: new Date().toISOString(), entryPayment: 'pendente' });
 
 test('catalog price corrections preserve recorded purchase and sale values and apply to the next sale', async () => {

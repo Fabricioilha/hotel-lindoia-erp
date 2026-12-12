@@ -70,7 +70,7 @@ a.reception-primary { display: inline-flex; align-items: center; text-decoration
 .reception-note textarea:focus { border-color: #bb9330; outline: 3px solid rgb(224 178 74 / 30%); }
 
 /* Cadastro de hóspede e rotativo em modal sobreposto à página. */
-.reception-overlay { position: fixed; z-index: 130; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: clamp(16px, 3vw, 42px); background: rgb(15 31 52 / 52%); backdrop-filter: blur(7px) saturate(.82); -webkit-backdrop-filter: blur(7px) saturate(.82); animation: reception-overlay-enter 180ms ease-out both; }
+.reception-overlay { position: fixed; z-index: 1250; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: clamp(16px, 3vw, 42px); background: rgb(15 31 52 / 52%); backdrop-filter: blur(7px) saturate(.82); -webkit-backdrop-filter: blur(7px) saturate(.82); animation: reception-overlay-enter 180ms ease-out both; }
 .reception-modal { display: flex; flex-direction: column; width: min(100%, 980px); min-height: 0; max-height: min(90vh, 900px); max-height: min(90dvh, 900px); overflow: hidden; padding: clamp(20px, 3vw, 34px); border: 1px solid #d4deeb; border-top: 4px solid var(--sales-red); border-radius: 14px; background: #fff; box-shadow: 0 28px 80px rgb(13 29 50 / 34%), 0 4px 14px rgb(13 29 50 / 12%); animation: reception-modal-enter 250ms cubic-bezier(.2,.75,.25,1) both; }
 .reception-modal-body { display: grid; min-height: 0; gap: 16px; overflow-y: auto; overscroll-behavior: contain; padding: 14px 3px 6px; scrollbar-color: #b9c6d7 transparent; scrollbar-width: thin; }
 .reception-modal .reception-grid { gap: 15px 18px; }
@@ -154,7 +154,7 @@ a.reception-primary { display: inline-flex; align-items: center; text-decoration
   .reception-modal .reception-extra-row { grid-template-columns: 1fr 1fr; }
   .reception-modal-footer { flex-direction: column; align-items: stretch; gap: 8px; }
   .reception-modal-footer .reception-total { text-align: center; }
-  .reception-total-summary { min-width: 0; max-width: none; width: 100%; }
+  .reception-total-summary { min-width: 0; max-width: none; width: 100%; flex: 0 0 auto; }
   .reception-modal-footer .reception-total-summary > .reception-total { text-align: left; }
   .reception-modal-footer .reception-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 }
@@ -227,7 +227,7 @@ a.reception-primary { display: inline-flex; align-items: center; text-decoration
   .reception-modal .reception-service-card > * { grid-column: 1 / -1; }
   .reception-modal .reception-extra-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .reception-modal-footer { padding: 12px; }
-  .reception-total-summary { min-width: 0; max-width: none; width: 100%; }
+  .reception-total-summary { min-width: 0; max-width: none; width: 100%; flex: 0 0 auto; }
 }
 
 /* Monitores da recepção de baixa resolução: modais compactos e sempre dentro da tela */

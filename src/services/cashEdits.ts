@@ -8,6 +8,7 @@ import { financeDateKeyFromTimestamp, isFinanceDateKey } from './financePayments
 import { db, get, ref, update } from './pocketbaseRealtime';
 import { existingStayReceipts, withReceiptPaymentMethod } from './stayReceipts';
 import { snapshotStayCardFees } from './cardFeeStore';
+import { canonicalJson } from './canonicalJson';
 import { staffReference } from './staffStore';
 
 const FINANCE = 'erp_geral/financeiro';
@@ -223,7 +224,7 @@ export async function updateCashOut(id: string, changes: Pick<CashOut, 'amount' 
   const snapshot = await get(ref(db, `${RECEPTION}/cashOuts/${id}`));
   if (!snapshot.exists()) throw new Error('Esta saída já foi excluída. Atualize a lista antes de editar.');
   const cashOut = snapshot.val() as CashOut;
-  if (expected && JSON.stringify(cashOut) !== JSON.stringify(expected)) throw new Error('Esta saída mudou em outra sessão. Feche e reabra o formulário.');
+  if (expected && canonicalJson(cashOut) !== canonicalJson(expected)) throw new Error('Esta saída mudou em outra sessão. Feche e reabra o formulário.');
   const date = changes.date ?? cashOut.date;
   const attendant = (changes.attendant ?? cashOut.attendant).trim();
   if (!isFinanceDateKey(date) || !attendant) throw new Error('Informe uma data válida e o plantonista responsável.');

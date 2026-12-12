@@ -564,6 +564,13 @@ html body :is(.reception-overlay > .reception-modal, .dashboard-tool-modal, .fin
   display: flex;
   flex-direction: column;
 }
+html body .reception-overlay > form.reception-modal {
+  overflow: hidden !important;
+}
+html body .reception-overlay > form.reception-modal > .reception-modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
 html body .dashboard-tool-modal[role="dialog"] {
   height: min(90dvh, 880px) !important;
   overflow: hidden !important;

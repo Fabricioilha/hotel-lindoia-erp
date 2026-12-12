@@ -7,6 +7,7 @@ import {
   type FinanceExpense,
   type FinancePaymentEvent,
 } from '../types/finance';
+import { canonicalJson } from './canonicalJson';
 import { expensePaymentEvents, financeCents, financeDateKeyFromTimestamp, isFinanceDateKey, paymentEventTotals } from './financePayments';
 
 export function cardPurchasePending(expense: FinanceExpense): number {
@@ -196,7 +197,7 @@ export function payCardStatement(
 
 export function reopenCardStatement(data: FinanceData, expected: CardStatement, stamp: string): FinanceData {
   const statement = data.cardStatements?.[expected.id];
-  if (!statement?.payment || JSON.stringify(statement) !== JSON.stringify(expected)) throw new Error('A fatura foi alterada. Atualize a consulta.');
+  if (!statement?.payment || canonicalJson(statement) !== canonicalJson(expected)) throw new Error('A fatura foi alterada. Atualize a consulta.');
   const expenses = { ...data.expenses };
   const originalDueDates = { ...statement.originalDueDates };
   for (const expenseId of Object.keys(statement.originalDueDates)) {

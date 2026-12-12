@@ -38,6 +38,10 @@
 .stay-renewal-manager-note { margin: 0; color: #556580; font-size: .8125rem; }
 .stay-renewal-error { margin: 0; color: #a12727; font-size: .875rem; }
 .reception-receipt-options { display: grid; gap: 10px; padding: 14px; border: 1px solid #b8c8da; border-radius: 8px; background: #f2f7fc; }
+.reception-receipt-options.is-pending { border-color: #d9822b; border-left: 4px solid #c02d42; background: #fff4e6; }
+.reception-receipt-pending-alert { margin: 0; color: #6e2c00; font-size: .8125rem; line-height: 1.45; }
+.reception-receipt-pending-alert strong { color: #9c1f2e; }
+.reception-pending-footer-note { color: #9c1f2e !important; font-weight: 700; }
 .dashboard-task-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 18px 0; }
 .dashboard-task-strip a { display: grid; gap: 7px; padding: 18px; border: 1px solid #b8c8da; border-radius: 10px; color: #203956; background: #fff; text-decoration: none; }
 .dashboard-task-strip strong { font-size: 1.25rem; }
@@ -111,6 +115,18 @@
 :where(html[data-manager-theme="dark-glass"]) .reception-receipt-options {
   border: 1px solid var(--dg-border);
   background: var(--dg-surface-inset);
+}
+:where(html[data-manager-theme="dark-glass"]) .reception-receipt-options.is-pending {
+  border-color: hsl(34 85% 58% / 0.55);
+  border-left: 4px solid #f43f5e;
+  background: hsl(34 85% 52% / 0.14);
+}
+:where(html[data-manager-theme="dark-glass"]) .reception-receipt-pending-alert {
+  color: #fde68a;
+}
+:where(html[data-manager-theme="dark-glass"]) .reception-receipt-pending-alert strong,
+:where(html[data-manager-theme="dark-glass"]) .reception-pending-footer-note {
+  color: #fda4af !important;
 }
 :where(html[data-manager-theme="dark-glass"]) .dashboard-task-strip a {
   border: 1px solid var(--dg-border);

@@ -1,4 +1,5 @@
 import { exportCsv } from '../../services/financeCsv';
+import { canonicalJson } from '../../services/canonicalJson';
 import { outstandingAccounts, accountsInScope, type AccountScope } from '../../services/outstandingAccounts';
 import { CardFeeSettings, OutstandingAccounts } from '../../components/finance/FinanceControls';
 import { FinanceMetric as Metric } from '../../components/finance/FinanceMetric';
@@ -463,7 +464,7 @@ export function FluxoDeCaixa() {
       ...(oyoRecomMonth ? { oyoRecomMonth } : {}),
 		};
 		void commit((latest) => {
-      if (current && JSON.stringify(latest.transfers[item.id]) !== JSON.stringify(current)) throw new Error('Esta transferência mudou. Reabra o lançamento.');
+      if (current && canonicalJson(latest.transfers[item.id]) !== canonicalJson(current)) throw new Error('Esta transferência mudou. Reabra o lançamento.');
       return { ...latest, transfers: { ...latest.transfers, [item.id]: item } };
     }, current ? 'Transferência atualizada.' : 'Transferência registrada.');
 	}
@@ -481,7 +482,7 @@ export function FluxoDeCaixa() {
     const stamp = new Date().toISOString();
     const record: CashAdjustment = { id: adjustmentId, date, amount, note, createdAt: previous?.createdAt ?? stamp, updatedAt: stamp };
     void commit((latest) => {
-      if (JSON.stringify(latest.cashAdjustments?.[adjustmentId]) !== JSON.stringify(previous)) throw new Error('Este ajuste mudou em outra sessão. Reabra o formulário.');
+      if (canonicalJson(latest.cashAdjustments?.[adjustmentId]) !== canonicalJson(previous)) throw new Error('Este ajuste mudou em outra sessão. Reabra o formulário.');
       return { ...latest, cashAdjustments: { ...latest.cashAdjustments, [adjustmentId]: record } };
     }, 'Ajuste salvo. O saldo foi atualizado desde a data informada e em todos os meses seguintes.');
   }
@@ -489,7 +490,7 @@ export function FluxoDeCaixa() {
   function removeCashAdjustment(record: CashAdjustment) {
     if (!window.confirm('Excluir este ajuste? O saldo será recalculado desde a data do ajuste até os meses seguintes.')) return;
     void commit((latest) => {
-      if (JSON.stringify(latest.cashAdjustments?.[record.id]) !== JSON.stringify(record)) throw new Error('Este ajuste mudou. Atualize a tela antes de excluir.');
+      if (canonicalJson(latest.cashAdjustments?.[record.id]) !== canonicalJson(record)) throw new Error('Este ajuste mudou. Atualize a tela antes de excluir.');
       const cashAdjustments = { ...latest.cashAdjustments }; delete cashAdjustments[record.id];
       return { ...latest, cashAdjustments };
     }, 'Ajuste excluído e saldos recalculados.');

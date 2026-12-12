@@ -1,5 +1,5 @@
 import { DialogBehavior } from '../ui/DialogBehavior';
-import { lazy, Suspense, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import type { UserRole } from '../../types';
 import { DutyContext } from '../../services/dutyContext';
@@ -111,12 +111,27 @@ export function AppShell({ userRole, onLogout }: { userRole: UserRole; onLogout:
     setCollapsed((current) => !current);
   }
 
+  useEffect(() => {
+    const onOpenModal = (event: Event) => {
+      const source = (event as CustomEvent<string>).detail;
+      if (source !== 'sidebar-reception') setReceptionKind(null);
+      if (source !== 'sidebar-breakfast') setBreakfastOpen(false);
+    };
+    window.addEventListener('app:open-modal', onOpenModal);
+    return () => window.removeEventListener('app:open-modal', onOpenModal);
+  }, []);
+
+  function closeShellModals() {
+    setReceptionKind(null);
+    setBreakfastOpen(false);
+  }
+
   return (
     <div className={`app-shell ${collapsed ? 'is-collapsed' : ''}`}>
       <DialogBehavior />
       <aside className="app-sidebar" aria-label="Menu principal">
         <div className="app-sidebar-header">
-          <NavLink to="/" className="app-brand" title="Painel principal"><span className="app-brand-mark">HL</span><span className="app-brand-text"><strong>Hotel Lindoia</strong><small>GESTÃO OPERACIONAL</small></span></NavLink>
+          <NavLink to="/" className="app-brand" title="Painel principal" onClick={closeShellModals}><span className="app-brand-mark">HL</span><span className="app-brand-text"><strong>Hotel Lindoia</strong><small>GESTÃO OPERACIONAL</small></span></NavLink>
         </div>
         <button type="button" className="app-collapse" onClick={toggleCollapsed} aria-expanded={!collapsed} aria-label={collapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'} title={collapsed ? 'Expandir menu' : 'Recolher menu'}>
           <Icon name="chevron" /><span className="app-nav-label">Recolher menu</span>
@@ -129,15 +144,15 @@ export function AppShell({ userRole, onLogout }: { userRole: UserRole; onLogout:
                 <span>{group.title}</span><span aria-hidden="true">{closed[group.id] ? '▸' : '▾'}</span>
               </button>
               {(!closed[group.id] || collapsed) && group.items.map((item) => item.receptionKind ? (
-                <button key={item.to} type="button" className="app-nav-item" title={item.label} aria-label={item.label} aria-haspopup="dialog" onClick={(event) => { receptionTrigger.current = event.currentTarget; setReceptionNotice(''); setReceptionKind(item.receptionKind!); }}>
+                <button key={item.to} type="button" className="app-nav-item" title={item.label} aria-label={item.label} aria-haspopup="dialog" onClick={(event) => { receptionTrigger.current = event.currentTarget; setReceptionNotice(''); setBreakfastOpen(false); setReceptionKind(item.receptionKind!); window.dispatchEvent(new CustomEvent('app:open-modal', { detail: 'sidebar-reception' })); }}>
                   <Icon name={item.icon} /><span className="app-nav-label">{item.label}</span>
                 </button>
               ) : item.modalAction === 'cafe-avulso' ? (
-                <button key={item.to} type="button" className="app-nav-item" title={item.label} aria-label={item.label} aria-haspopup="dialog" onClick={(event) => { receptionTrigger.current = event.currentTarget; setReceptionNotice(''); setBreakfastOpen(true); }}>
+                <button key={item.to} type="button" className="app-nav-item" title={item.label} aria-label={item.label} aria-haspopup="dialog" onClick={(event) => { receptionTrigger.current = event.currentTarget; setReceptionNotice(''); setReceptionKind(null); setBreakfastOpen(true); window.dispatchEvent(new CustomEvent('app:open-modal', { detail: 'sidebar-breakfast' })); }}>
                   <Icon name={item.icon} /><span className="app-nav-label">{item.label}</span>
                 </button>
               ) : (
-                <Link key={item.to} to={item.to} className={`app-nav-item ${isActiveItem(item, location.pathname, location.search) ? 'is-active' : ''}`} title={item.label}>
+                <Link key={item.to} to={item.to} className={`app-nav-item ${isActiveItem(item, location.pathname, location.search) ? 'is-active' : ''}`} title={item.label} onClick={closeShellModals}>
                   <Icon name={item.icon} /><span className="app-nav-label">{item.label}</span>
                 </Link>
               ))}

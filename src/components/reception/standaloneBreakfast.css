@@ -1,7 +1,7 @@
 .sbm-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 95;
+  z-index: 1250;
   display: grid;
   place-items: center;
   padding: clamp(10px, 2.5vw, 24px);

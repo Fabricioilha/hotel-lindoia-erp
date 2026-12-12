@@ -174,6 +174,27 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
     setActiveTool(null);
   }
 
+  function clearDashboardModals() {
+    setActiveTool(null);
+    setQuickReceptionKind(null);
+    setQuickCheckoutOpen(false);
+    setStandaloneBreakfastOpen(false);
+  }
+
+  function openDashboardModal(open: () => void) {
+    clearDashboardModals();
+    window.dispatchEvent(new CustomEvent('app:open-modal', { detail: 'dashboard' }));
+    open();
+  }
+
+  useEffect(() => {
+    const onOpenModal = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== 'dashboard') clearDashboardModals();
+    };
+    window.addEventListener('app:open-modal', onOpenModal);
+    return () => window.removeEventListener('app:open-modal', onOpenModal);
+  }, []);
+
   function showTemporaryNotice(message: string) {
     setTemporaryNotice({ id: crypto.randomUUID(), message });
   }
@@ -429,7 +450,7 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
               type="button"
               className="dashboard-breakfast-trigger"
               aria-haspopup="dialog"
-              onClick={() => setStandaloneBreakfastOpen(true)}
+              onClick={() => openDashboardModal(() => setStandaloneBreakfastOpen(true))}
             >
               <BreakfastIcon />
               <span>Café avulso</span>
@@ -563,7 +584,7 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
                 aria-haspopup="dialog"
                 disabled={!attendant}
                 title={attendant ? 'Registrar venda de café da manhã avulso (balcão / não hóspede)' : 'Nenhum plantonista escalado neste horário'}
-                onClick={() => setStandaloneBreakfastOpen(true)}
+                onClick={() => openDashboardModal(() => setStandaloneBreakfastOpen(true))}
               >
                 <BreakfastIcon />
                 <span>Café avulso</span>
@@ -571,22 +592,22 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
             </div>
           </div>
           <div className="action-grid">
-            <ActionCard tone="blue" icon="bed" title="Adicionar Hóspede" onClick={() => setQuickReceptionKind('hospede')} />
-            <ActionCard tone="gold" icon="clock" title="Adicionar Rotativo" onClick={() => setQuickReceptionKind('periodo')} />
+            <ActionCard tone="blue" icon="bed" title="Adicionar Hóspede" onClick={() => openDashboardModal(() => setQuickReceptionKind('hospede'))} />
+            <ActionCard tone="gold" icon="clock" title="Adicionar Rotativo" onClick={() => openDashboardModal(() => setQuickReceptionKind('periodo'))} />
             <ActionCard
               tone="amber"
               icon="checkout"
               title="Dar Check Out"
               hint={pendingDeparturesCount > 0 ? `${pendingDeparturesCount} saída(s) pendente(s)` : todayLiveOccupants.length > 0 ? `${todayLiveOccupants.length} ocupado(s)` : undefined}
               badge={pendingDeparturesCount > 0 ? pendingDeparturesCount : todayLiveOccupants.length > 0 ? todayLiveOccupants.length : undefined}
-              onClick={() => setQuickCheckoutOpen(true)}
+              onClick={() => openDashboardModal(() => setQuickCheckoutOpen(true))}
             />
-            <ActionCard tone="red" icon="cart" title="Geladeira" onClick={() => setActiveTool('geladeira')} />
+            <ActionCard tone="red" icon="cart" title="Geladeira" onClick={() => openDashboardModal(() => setActiveTool('geladeira'))} />
             <ActionCard tone="green" icon="receipt" title="Caixa" to="/conferir-caixa" />
-            <ActionCard tone="slate" icon="wallet" title="Saída de Caixa" onClick={() => setActiveTool('saida-caixa')} />
-            <ActionCard tone="teal" icon="sparkle" title="Controle de Limpeza" onClick={() => setActiveTool('limpeza')} />
-            <ActionCard tone="purple" icon="outbox" title="Estoque" onClick={() => setActiveTool('estoque')} />
-            <ActionCard tone="blue" icon="calendar" title="Escala" onClick={() => setActiveTool('escala')} />
+            <ActionCard tone="slate" icon="wallet" title="Saída de Caixa" onClick={() => openDashboardModal(() => setActiveTool('saida-caixa'))} />
+            <ActionCard tone="teal" icon="sparkle" title="Controle de Limpeza" onClick={() => openDashboardModal(() => setActiveTool('limpeza'))} />
+            <ActionCard tone="purple" icon="outbox" title="Estoque" onClick={() => openDashboardModal(() => setActiveTool('estoque'))} />
+            <ActionCard tone="blue" icon="calendar" title="Escala" onClick={() => openDashboardModal(() => setActiveTool('escala'))} />
           </div>
         </section>}
 
@@ -1097,6 +1118,20 @@ function RoomBoard({ rooms, cleaningRoomNumbers, cleaningTasks, receptionRooms, 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedOccupant, savingCharge]);
+
+  useEffect(() => {
+    const onOpenModal = (event: Event) => {
+      const source = (event as CustomEvent<string>).detail;
+      if (source !== 'room-board') {
+        setSelectedOccupant(null);
+        setSelectedManagerRoom('');
+        setNewGuestRoom('');
+        setNewGuestKind(null);
+      }
+    };
+    window.addEventListener('app:open-modal', onOpenModal);
+    return () => window.removeEventListener('app:open-modal', onOpenModal);
+  }, []);
 
   useEffect(() => {
     if (!newGuestRoom || newGuestKind) return;

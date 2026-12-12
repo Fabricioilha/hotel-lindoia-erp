@@ -1,4 +1,5 @@
 import { addStayReceipt, existingStayReceipts, initializeStayReceipts, withSyncedReceiptMethods } from './stayReceipts';
+import { canonicalJson } from './canonicalJson';
 import { snapshotStayCardFees } from './cardFeeStore';
 import type { FinancePaymentMethod } from '../types/finance';
 import { db, endAt, equalTo, get, increment, onValue, orderByChild, query, ref, remove, runTransaction, set, startAt, update } from './pocketbaseRealtime';
@@ -384,11 +385,7 @@ export async function saveStayRenewal(stayId: string, draft: StayRenewalDraft, e
 
 function staySnapshotSignature(stay: GuestStay): string {
   // A leitura da lista e a leitura individual podem devolver as chaves em ordens diferentes.
-  return JSON.stringify(stay, (_key, value: unknown) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    const fields = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(fields).sort().map((key) => [key, fields[key]]));
-  });
+  return canonicalJson(stay);
 }
 
 async function commitStayAndFinance(stay: GuestStay, expected?: GuestStay): Promise<void> {
@@ -654,8 +651,9 @@ export async function saveStayReceipt(stayId: string, input: { id: string; amoun
       const next = addStayReceipt(stay, input, now);
       if (next === stay) return;
       const prepared = await snapshotStayCardFees(next);
+      const expectedSignature = staySnapshotSignature(stay);
       const result = await runTransaction<GuestStay>(stayRef, (current) =>
-        JSON.stringify(current) === JSON.stringify(stay) ? prepared : undefined, { applyLocally: false });
+        current && staySnapshotSignature(current) === expectedSignature ? prepared : undefined, { applyLocally: false });
       if (result.committed) return;
     }
     throw new Error('A conta da hospedagem mudou. Confira o saldo e tente registrar o recebimento novamente.');

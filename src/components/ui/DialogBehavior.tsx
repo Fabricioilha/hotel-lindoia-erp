@@ -11,9 +11,29 @@ export function DialogBehavior() {
     let dirty = false;
     let overflow = '';
     const controls = () => active ? Array.from(active.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter((element) => element.getClientRects().length > 0 && element.tabIndex >= 0 && element.getAttribute('aria-hidden') !== 'true') : [];
+    const dialogLayer = (element: HTMLElement): number => {
+      if (typeof window.getComputedStyle !== 'function') return 0;
+      let layer = 0;
+      let node: HTMLElement | null = element;
+      while (node && node !== document.body && node !== document.documentElement) {
+        const parsed = Number.parseInt(window.getComputedStyle(node).zIndex, 10);
+        if (Number.isFinite(parsed) && parsed > layer) layer = parsed;
+        node = node.parentElement;
+      }
+      return layer;
+    };
+    const topDialog = (dialogs: HTMLElement[]): HTMLElement | null => {
+      let winner: HTMLElement | null = null;
+      let winnerLayer = -Infinity;
+      for (const dialog of dialogs) {
+        const layer = dialogLayer(dialog);
+        if (layer >= winnerLayer) { winner = dialog; winnerLayer = layer; }
+      }
+      return winner;
+    };
     const synchronize = () => {
       const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')).filter((element) => element.getClientRects().length > 0);
-      const next = dialogs.at(-1) ?? null;
+      const next = topDialog(dialogs);
       if (next === active) return;
       if (!active && next) { trigger = document.activeElement as HTMLElement; overflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; }
       const previous = active; active = next; dirty = false;
@@ -30,7 +50,12 @@ export function DialogBehavior() {
       if (!active) return;
       if (event.key === 'Escape') {
         const close = closeButton();
-        if (!close) return;
+        if (!close) {
+          if (typeof active.hasAttribute === 'function' && active.hasAttribute('data-blocking-dialog')) {
+            event.preventDefault(); event.stopImmediatePropagation();
+          }
+          return;
+        }
         event.preventDefault(); event.stopImmediatePropagation();
         if (confirmDiscard()) close.click();
       }

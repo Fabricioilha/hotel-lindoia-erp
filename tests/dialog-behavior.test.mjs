@@ -14,17 +14,29 @@ const compiled = ts.transpileModule(source, {
 
 function setup(initialOverflow = '') {
   let effect, synchronize, dialogs = [];
+  const listeners = new Map();
   const document = {
     body: { style: { overflow: initialOverflow } },
     activeElement: null,
     querySelectorAll: () => dialogs,
-    addEventListener() {}, removeEventListener() {},
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); },
+    removeEventListener(type, fn) { listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== fn)); },
+    dispatch(type, event) { (listeners.get(type) ?? []).forEach((fn) => fn(event)); },
   };
   class Element {
     isConnected = true;
+    parentElement = null;
+    zIndex = 'auto';
+    attrs = new Map();
+    constructor(options = {}) {
+      if (options.zIndex !== undefined) this.zIndex = String(options.zIndex);
+      if (options.blocking) this.attrs.set('data-blocking-dialog', '');
+      if (options.parentElement) this.parentElement = options.parentElement;
+    }
     getClientRects() { return [1]; }
     querySelectorAll() { return []; }
     contains(element) { return element === this; }
+    hasAttribute(name) { return this.attrs.has(name); }
     focus() { document.activeElement = this; }
   }
   const trigger = new Element();
@@ -33,7 +45,10 @@ function setup(initialOverflow = '') {
   runInNewContext(compiled, {
     exports, require: () => ({ useEffect: (callback) => { effect = callback; } }),
     document, HTMLElement: Element, Element,
-    window: { addEventListener() {}, removeEventListener() {} },
+    window: {
+      addEventListener() {}, removeEventListener() {},
+      getComputedStyle: (node) => ({ zIndex: node?.zIndex ?? 'auto' }),
+    },
     MutationObserver: class {
       constructor(callback) { synchronize = callback; }
       observe() {} disconnect() {}
@@ -42,7 +57,7 @@ function setup(initialOverflow = '') {
   exports.DialogBehavior();
   let cleanup = effect();
   return {
-    document, trigger, dialog: () => new Element(),
+    document, trigger, dialog: (options) => new Element(options),
     show(next) { dialogs = next; synchronize(); },
     cleanup: () => cleanup(),
     remount() { cleanup(); cleanup = effect(); },
@@ -88,4 +103,25 @@ test('pages cannot compete with the shared body scroll lock', () => {
   const owners = readdirSync(src, { recursive: true }).filter((path) => /\.tsx?$/.test(path)
     && /document\.body\.style\.overflow\s*=/.test(readFileSync(resolve(src, path), 'utf8')));
   assert.deepEqual(owners.map((path) => path.replaceAll('\\', '/')), ['components/ui/DialogBehavior.tsx']);
+});
+
+test('higher z-index dialog takes active focus even when mounted earlier in the DOM', () => {
+  const ui = setup();
+  const floatGate = ui.dialog({ zIndex: 1500, blocking: true });
+  const reception = ui.dialog({ zIndex: 1250 });
+  ui.show([floatGate, reception]);
+  assert.equal(ui.document.activeElement, floatGate);
+
+  let prevented = false, stopped = false;
+  ui.document.dispatch('keydown', {
+    key: 'Escape',
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+
+  ui.show([reception]);
+  assert.equal(ui.document.activeElement, reception);
+  ui.cleanup();
 });

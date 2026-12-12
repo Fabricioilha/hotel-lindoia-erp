@@ -50,7 +50,7 @@ export function FloatCheckGate() {
   }
 
   return (
-    <div className="float-gate" role="dialog" aria-modal="true" aria-labelledby="float-title">
+    <div className="float-gate" role="dialog" aria-modal="true" aria-labelledby="float-title" data-blocking-dialog>
       <div className="float-box">
         <p className="float-eyebrow">TROCA DE PLANTÃO</p>
         <h2 id="float-title">Conferência do troco</h2>
