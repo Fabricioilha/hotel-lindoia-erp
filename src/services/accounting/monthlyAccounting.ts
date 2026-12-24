@@ -2,7 +2,7 @@ import { expenseCashMovements, expenseRegistrationDate } from '../cardStatements
 import { balancesAt } from '../financeAnalytics';
 import { expensePaymentEvents, payrollPaymentEvents } from '../financePayments';
 import { financeDataIssues } from '../financeValidation';
-import { financeReceiptItems, incomePaymentWallet, payrollNet, type FinanceBalances, type FinanceData, type FinanceWallet } from '../../types/finance';
+import { CARD_PAYMENT_CATEGORY, expenseCategoryAllocations, financeReceiptItems, incomePaymentWallet, isCardPaymentExpense, isSimplifiedCardPurchase, payrollNet, type FinanceBalances, type FinanceData, type FinanceWallet } from '../../types/finance';
 
 export interface AccountingReceipt {
   date: string;
@@ -18,7 +18,7 @@ export interface AccountingReceipt {
 export interface AccountingPayment {
   date: string;
   dueDate: string;
-  type: 'Despesa' | 'Folha' | 'Correção de despesa' | 'Correção de folha' | 'Pagamento de fatura';
+  type: 'Despesa' | 'Folha' | 'Correção de despesa' | 'Correção de folha' | 'Pagamento de fatura' | 'Pagamento de cartão';
   category: string;
   description: string;
   wallet: FinanceWallet;
@@ -80,6 +80,11 @@ export interface MonthlyAccountingReport {
     paidHotel: number; paidOyo: number; cashResult: number;
     pendingMonth: number; pendingOverdue: number;
   };
+  cardSummary: {
+    cardPaymentsPaid: number;
+    hotelCardPurchases: number;
+    cardPersonalEstimated: number;
+  };
   legacyPaymentCount: number;
 }
 
@@ -125,17 +130,24 @@ export function buildMonthlyAccountingReport(data: FinanceData, month: string, g
     }
   }
 
+  let hotelCardPurchasesCents = 0;
   for (const expense of Object.values(data.expenses)) {
-    if (data.suppressed[expense.id]) continue;
+    if (data.suppressed[expense.id] || isCardPaymentExpense(expense)) continue;
+    const simplified = isSimplifiedCardPurchase(expense);
     const paidAtClosing = sum(expensePaymentEvents(expense).filter((payment) => payment.date <= to), (payment) => payment.amount);
-    const pending = rounded(Math.max(0, expense.plannedAmount - paidAtClosing));
+    const pending = simplified ? 0 : rounded(Math.max(0, expense.plannedAmount - paidAtClosing));
     const registrationDate = expenseRegistrationDate(data, expense);
-    if (inMonth(registrationDate) || inMonth(expense.dueDate) || (expense.dueDate < from && pending > 0)) {
-      const withoutStatement = pending > 0 && expense.purchaseMethod === 'card' && !expense.cardStatementId;
+    if (simplified && inMonth(registrationDate)) {
+      for (const alloc of expenseCategoryAllocations(expense)) {
+        if (!alloc.isPersonal) hotelCardPurchasesCents += cents(alloc.amount);
+      }
+    }
+    if (inMonth(registrationDate) || (!simplified && inMonth(expense.dueDate)) || (!simplified && expense.dueDate < from && pending > 0)) {
+      const withoutStatement = !simplified && pending > 0 && expense.purchaseMethod === 'card' && !expense.cardStatementId;
       obligations.push({ dueDate: withoutStatement ? '' : expense.dueDate, type: 'Despesa', competence: registrationDate.slice(0, 7),
         category: expense.category, employee: expense.employee ?? '', planned: expense.plannedAmount, paid: rounded(paidAtClosing), pending,
-        status: pending <= 0 ? 'Quitada até o fechamento' : withoutStatement ? 'Sem fatura' : expense.dueDate < from ? 'Pendente de mês anterior' : paidAtClosing > 0 ? 'Parcialmente paga' : 'A pagar',
-        reference: expense.id, note: [expense.note, expense.purchaseMethod === 'card' ? 'Compra em ' + registrationDate.split('-').reverse().join('/') : '', expense.cardStatementId ? 'Fatura ' + expense.cardStatementId : ''].filter(Boolean).join(' · ') });
+        status: simplified ? 'Compra no cartão (quitada via faturas)' : pending <= 0 ? 'Quitada até o fechamento' : withoutStatement ? 'Sem fatura' : expense.dueDate < from ? 'Pendente de mês anterior' : paidAtClosing > 0 ? 'Parcialmente paga' : 'A pagar',
+        reference: expense.id, note: [expense.note, expense.purchaseMethod === 'card' ? 'Compra em ' + (expense.purchaseDate ?? registrationDate).split('-').reverse().join('/') : '', expense.cardStatementId ? 'Fatura ' + expense.cardStatementId : ''].filter(Boolean).join(' · ') });
     }
   }
 
@@ -150,7 +162,8 @@ export function buildMonthlyAccountingReport(data: FinanceData, month: string, g
         wallet: payment.wallet, amount: rounded(payment.amount), reference: statement.id, dateSource: 'Informada', note: '' });
     } else {
       const { expense, payment } = movement;
-      payments.push({ date: payment.date, dueDate: expense.dueDate, type: payment.amount < 0 ? 'Correção de despesa' : 'Despesa', category: expense.category, description: expense.employee || expense.note || expense.category, wallet: payment.wallet, amount: rounded(payment.amount), reference: `${expense.id}/${payment.id}`, dateSource: payment.dateSource === 'legacy_due_date' ? 'Vencimento usado em registro antigo' : 'Informada', note: [expense.note, payment.note].filter(Boolean).join(' · ') });
+      const isCardPay = isCardPaymentExpense(expense);
+      payments.push({ date: payment.date, dueDate: expense.dueDate, type: isCardPay ? 'Pagamento de cartão' : payment.amount < 0 ? 'Correção de despesa' : 'Despesa', category: isCardPay ? CARD_PAYMENT_CATEGORY : expense.category, description: isCardPay ? (expense.note || 'Pagamento de cartão de crédito') : (expense.employee || expense.note || expense.category), wallet: payment.wallet, amount: rounded(payment.amount), reference: `${expense.id}/${payment.id}`, dateSource: payment.dateSource === 'legacy_due_date' ? 'Vencimento usado em registro antigo' : 'Informada', note: [expense.note, payment.note].filter(Boolean).join(' · ') });
     }
   }
 
@@ -194,10 +207,13 @@ export function buildMonthlyAccountingReport(data: FinanceData, month: string, g
   const sentToOyo = sum(transfers.filter((row) => row.type === 'Pagamento à OYO'), (row) => row.amount);
   const paidHotel = sum(payments.filter((row) => row.wallet !== 'oyo'), (row) => row.amount);
   const paidOyo = sum(payments.filter((row) => row.wallet === 'oyo'), (row) => row.amount);
+  const cardPaymentsPaid = sum(payments.filter((row) => row.type === 'Pagamento de cartão' && row.wallet !== 'oyo'), (row) => row.amount);
+  const hotelCardPurchases = hotelCardPurchasesCents / 100;
+  const cardPersonalEstimated = rounded(Math.max(0, cardPaymentsPaid - hotelCardPurchases));
   receipts.sort((a, b) => a.date.localeCompare(b.date) || a.reference.localeCompare(b.reference));
   prepaid.sort((a, b) => a.date.localeCompare(b.date) || a.reference.localeCompare(b.reference));
   payments.sort((a, b) => a.date.localeCompare(b.date) || a.reference.localeCompare(b.reference));
   obligations.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.reference.localeCompare(b.reference));
   transfers.sort((a, b) => a.date.localeCompare(b.date) || a.reference.localeCompare(b.reference));
-  return { month, from, to, generatedAt, cashAdjustments, receipts, prepaid, payments, obligations, transfers, wallets, totals: { direct, prepaid: prepaidTotal, repasses, sentToOyo, paidHotel, paidOyo, cashResult: rounded(direct + repasses - paidHotel - sentToOyo), pendingMonth: sum(obligations.filter((row) => row.competence === month), (row) => row.pending), pendingOverdue: sum(obligations.filter((row) => row.dueDate && row.dueDate < from && row.competence !== month), (row) => row.pending) }, legacyPaymentCount: payments.filter((row) => row.dateSource !== 'Informada').length };
+  return { month, from, to, generatedAt, cashAdjustments, receipts, prepaid, payments, obligations, transfers, wallets, totals: { direct, prepaid: prepaidTotal, repasses, sentToOyo, paidHotel, paidOyo, cashResult: rounded(direct + repasses - paidHotel - sentToOyo), pendingMonth: sum(obligations.filter((row) => row.competence === month), (row) => row.pending), pendingOverdue: sum(obligations.filter((row) => row.dueDate && row.dueDate < from && row.competence !== month), (row) => row.pending) }, cardSummary: { cardPaymentsPaid, hotelCardPurchases, cardPersonalEstimated }, legacyPaymentCount: payments.filter((row) => row.dateSource !== 'Informada').length };
 }

@@ -399,6 +399,8 @@ function pbRecordToExpense(rec: Record<string, unknown>, existingPayments?: Reco
   const meta = parseJsonField<Record<string, unknown> | null>(rec.items_json, null);
   if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
     if (meta.isPersonal) out.isPersonal = true;
+    if (meta.isCardPayment) out.isCardPayment = true;
+    if (meta.simplifiedCard) out.simplifiedCard = true;
     if (Array.isArray(meta.categoryBreakdown) && meta.categoryBreakdown.length > 0) {
       out.categoryBreakdown = meta.categoryBreakdown as FinanceExpense['categoryBreakdown'];
     }

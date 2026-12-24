@@ -22,7 +22,7 @@ import { updateFinance } from './financeStore';
 import { syncFrigobarCatalog, withStockProductLocks } from './frigobarStore';
 import { effectiveStockQuantity, inventoryUnitCost, weightedInventoryCost } from './inventoryCost';
 import { normalizeInventory, updateInventory } from './inventoryStore';
-import { cardDisplayCategory, findCreditCard, scheduleCardPurchaseWithInstallments } from './creditCards';
+import { cardDisplayCategory, createSimplifiedCardPurchase, findCreditCard, scheduleCardPurchaseWithInstallments } from './creditCards';
 import { findInvoiceExactDuplicate } from './duplicateDetection';
 import { financeCents, financeMoney, isFinanceDateKey, splitCentsByExpenseCategories, withExpensePaymentTotals } from './financePayments';
 import { deleteStockMovement } from './inventoryDeletion';
@@ -598,32 +598,56 @@ export function applyPurchaseInvoiceToFinance(
 
     if (pay.kind === 'card') {
       const cardRef = pay.cardId || pay.cardCategory;
-      const card = findCreditCard(next, cardRef);
-      if (!card) throw new Error('Selecione um cartão cadastrado para o pagamento da nota.');
-      const res = scheduleCardPurchaseWithInstallments(
-        next,
-        {
-          baseId: `inv-${invoice.id}-${pay.id}`,
-          cardRef: cardDisplayCategory(card),
-          category: linePrimary,
-          purchaseDate: invoice.date,
-          totalAmount: payCents / 100,
-          installments: Math.max(1, Math.trunc(pay.installments || 1)),
-          firstDueDate: pay.dueDates?.[0],
-          isPersonal: lineAllPersonal,
-          categoryBreakdown: lineBreakdown,
-          invoiceId: invoice.id,
-          note: lineNote,
-        },
-        stamp,
-      );
-      next = res.next;
-      updatedPayments.push({
-        ...pay,
-        cardId: card.id,
-        cardCategory: cardDisplayCategory(card),
-        generatedExpenseIds: res.expenseIds,
-      });
+      const card = cardRef ? findCreditCard(next, cardRef) : undefined;
+      if (cardRef && !card) throw new Error('Selecione um cartão cadastrado para o pagamento da nota.');
+      if (card) {
+        const res = scheduleCardPurchaseWithInstallments(
+          next,
+          {
+            baseId: `inv-${invoice.id}-${pay.id}`,
+            cardRef: cardDisplayCategory(card),
+            category: linePrimary,
+            purchaseDate: invoice.date,
+            totalAmount: payCents / 100,
+            installments: Math.max(1, Math.trunc(pay.installments || 1)),
+            firstDueDate: pay.dueDates?.[0],
+            isPersonal: lineAllPersonal,
+            categoryBreakdown: lineBreakdown,
+            invoiceId: invoice.id,
+            note: lineNote,
+          },
+          stamp,
+        );
+        next = res.next;
+        updatedPayments.push({
+          ...pay,
+          cardId: card.id,
+          cardCategory: cardDisplayCategory(card),
+          generatedExpenseIds: res.expenseIds,
+        });
+      } else {
+        const res = createSimplifiedCardPurchase(
+          next,
+          {
+            baseId: `inv-${invoice.id}-${pay.id}`,
+            category: linePrimary,
+            purchaseDate: invoice.date,
+            totalAmount: payCents / 100,
+            installments: Math.max(1, Math.trunc(pay.installments || 1)),
+            firstInstallmentDate: pay.dueDates?.[0],
+            isPersonal: lineAllPersonal,
+            categoryBreakdown: lineBreakdown,
+            invoiceId: invoice.id,
+            note: lineNote,
+          },
+          stamp,
+        );
+        next = res.next;
+        updatedPayments.push({
+          ...pay,
+          generatedExpenseIds: res.expenseIds,
+        });
+      }
     }
   }
 

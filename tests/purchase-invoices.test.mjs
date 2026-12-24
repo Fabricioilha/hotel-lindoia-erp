@@ -311,3 +311,39 @@ test('supplier invoice paid by credit card 2x schedules statements cleanly with 
   assert.equal(Object.keys(next.cardStatements).length, 2);
   statements.validateCardStatements(next);
 });
+
+test('supplier invoice paid by simplified credit card 3x splits installments without requiring a registered card', () => {
+  const stamp = '2026-12-05T16:00:00Z';
+  const fin = sampleFinance();
+  const invoice = {
+    id: 'nf-card-simple',
+    date: '2026-12-05',
+    supplierName: 'Atacadão',
+    source: 'manual',
+    totalAmount: 300,
+    hotelAmount: 300,
+    personalAmount: 0,
+    items: [
+      {
+        id: 'i1', productId: 'leite', productName: 'Leite Integral 1L',
+        category: 'cafe_manha', financeCategory: 'Café da Manhã', toLocation: 'Almoxarifado central',
+        invoiceQuantity: 60, invoiceUnit: 'L', conversionFactor: 1, stockQuantity: 60, stockUnit: 'L',
+        totalPrice: 300, unitStockCost: 5,
+      },
+    ],
+    payments: [{ id: 'p1', kind: 'card', amount: 300, date: '2026-12-05', installments: 3, dueDates: ['2026-12-05'] }],
+    note: '',
+    actor: 'Gerência',
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+
+  const { next, updatedPayments } = invoicesMod.applyPurchaseInvoiceToFinance(fin, invoice, stamp);
+  assert.equal(updatedPayments[0].generatedExpenseIds.length, 3);
+  assert.equal(Object.keys(next.cardStatements).length, 0);
+  const ovDec = overviewMod.financeOverview(next, { from: '2026-12-01', to: '2026-12-31' }, '2026-12-31');
+  const ovJan = overviewMod.financeOverview(next, { from: '2027-01-01', to: '2027-01-31' }, '2027-01-31');
+  assert.equal(ovDec.costs.breakfast, 100);
+  assert.equal(ovJan.costs.breakfast, 100);
+  assert.equal(ovDec.balances.bank, 5000);
+});

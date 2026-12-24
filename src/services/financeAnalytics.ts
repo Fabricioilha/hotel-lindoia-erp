@@ -1,4 +1,4 @@
-import { expenseCategoryAllocations, financeReceiptItems, incomeItems, incomePaymentWallet, isOyoFeeItem, payrollNet, type FinanceBalances, type FinanceData, type FinanceIncome, type FinanceIncomeItem, type FinanceMonthlySummary } from '../types/finance';
+import { expenseCategoryAllocations, financeReceiptItems, incomeItems, incomePaymentWallet, isCardPaymentExpense, isOyoFeeItem, payrollNet, type FinanceBalances, type FinanceData, type FinanceIncome, type FinanceIncomeItem, type FinanceMonthlySummary } from '../types/finance';
 import { expensePaymentEvents, financeCents, financeMoney, financeMonthRange, paymentEventTotals, paymentsInRange, payrollPaymentEvents } from './financePayments';
 import { expenseRegistrationDate } from './cardStatements';
 
@@ -29,7 +29,7 @@ export function registeredExpenses(
 ): { date: string; category: string; amount: number; isPersonal?: boolean }[] {
   const includePersonal = options.includePersonal === true;
   const expenseRows = Object.values(data.expenses)
-    .filter((expense) => !data.suppressed[expense.id])
+    .filter((expense) => !data.suppressed[expense.id] && !isCardPaymentExpense(expense))
     .flatMap((expense) => {
       const date = expenseRegistrationDate(data, expense);
       return expenseCategoryAllocations(expense)
@@ -44,7 +44,7 @@ export function registeredExpenses(
 
 export function personalRegisteredExpenses(data: FinanceData): { date: string; category: string; amount: number }[] {
   return Object.values(data.expenses)
-    .filter((expense) => !data.suppressed[expense.id])
+    .filter((expense) => !data.suppressed[expense.id] && !isCardPaymentExpense(expense))
     .flatMap((expense) => {
       const date = expenseRegistrationDate(data, expense);
       return expenseCategoryAllocations(expense)

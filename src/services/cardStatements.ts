@@ -1,6 +1,7 @@
 import {
   isCardCategory,
   isPersonalExpense,
+  isSimplifiedCardPurchase,
   PERSONAL_EXPENSE_CATEGORY,
   type CardStatement,
   type FinanceData,
@@ -15,12 +16,18 @@ export function cardPurchasePending(expense: FinanceExpense): number {
 }
 
 export function expenseRegistrationDate(data: FinanceData, expense: FinanceExpense): string {
+  // Multi-installment credit card purchases allocate each installment's cost to its respective month (dueDate).
+  if (expense.purchaseMethod === 'card' && expense.installment && expense.installment.total > 1) {
+    return expense.dueDate;
+  }
   const statement = expense.cardStatementId ? data.cardStatements?.[expense.cardStatementId] : undefined;
   return expense.purchaseDate ?? statement?.originalDueDates[expense.id] ?? expense.dueDate;
 }
 
 export function unassignedCardPurchases(data: FinanceData) {
-  return Object.values(data.expenses).filter((expense) => expense.purchaseMethod === 'card' && expense.cardCategory
+  return Object.values(data.expenses).filter((expense) => expense.purchaseMethod === 'card'
+    && !isSimplifiedCardPurchase(expense)
+    && expense.cardCategory
     && !expense.cardStatementId && !data.suppressed[expense.id] && cardPurchasePending(expense) > 0);
 }
 

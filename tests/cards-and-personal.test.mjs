@@ -38,6 +38,7 @@ const statements = loadTs('src/services/cardStatements.ts');
 const overviewMod = loadTs('src/services/financeOverview.ts');
 const analytics = loadTs('src/services/financeAnalytics.ts');
 const accounting = loadTs('src/services/accounting/monthlyAccounting.ts');
+const outstandingMod = loadTs('src/services/outstandingAccounts.ts');
 const customReports = loadTs('src/services/customReportEngine.ts');
 
 function emptyFinance(overrides = {}) {
@@ -236,4 +237,121 @@ test('personal Pix/Cofre expenses and multi-category breakdown split cleanly acr
   assert.equal(byCat['Material de limpeza'], 120);
   assert.equal(byCat['Estoque'], 150);
   assert.equal(byCat['Retirada / Uso pessoal'], undefined);
+});
+
+test('simplified card purchases split installments by month without debiting cash, and card payments reconcile cash vs personal cleanly', () => {
+  const stamp = '2026-12-20T14:00:00Z';
+  let data = emptyFinance({ openingBalances: { cash: 5000, bank: 50000, oyo: 0 } });
+
+  // Direct operational expense (R$ 22.000) paid via bank
+  data.expenses['direct-op'] = {
+    id: 'direct-op',
+    dueDate: '2026-12-05',
+    paidDate: '2026-12-05',
+    category: 'Aluguel',
+    plannedAmount: 22000,
+    paidCash: 0,
+    paidBank: 22000,
+    paidOyo: 0,
+    payments: { p1: { id: 'p1', date: '2026-12-05', wallet: 'bank', amount: 22000, dateSource: 'informed' } },
+    note: 'Aluguel mensal',
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+
+  // Direct personal withdrawal (R$ 1.500) paid via cofre
+  data.expenses['direct-personal'] = {
+    id: 'direct-personal',
+    dueDate: '2026-12-08',
+    paidDate: '2026-12-08',
+    category: 'Retirada / Uso pessoal',
+    isPersonal: true,
+    plannedAmount: 1500,
+    paidCash: 1500,
+    paidBank: 0,
+    paidOyo: 0,
+    payments: { p2: { id: 'p2', date: '2026-12-08', wallet: 'cash', amount: 1500, dateSource: 'informed' } },
+    note: 'Retirada família',
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+
+  // 1) Simplified 1x hotel card purchase: Café da Manhã R$ 1.000 (no card/statement needed)
+  data = creditCards.createSimplifiedCardPurchase(data, {
+    baseId: 'card-cafe',
+    category: 'Café da Manhã',
+    purchaseDate: '2026-12-04',
+    totalAmount: 1000,
+    installments: 1,
+    note: 'Atacadão café',
+  }, stamp).next;
+
+  // 2) Simplified 3x hotel card purchase: Manutenção R$ 9.000 -> R$ 3.000/month in Dec, Jan, Feb
+  const parcelado = creditCards.createSimplifiedCardPurchase(data, {
+    baseId: 'card-manut',
+    category: 'Manutenção',
+    purchaseDate: '2026-12-06',
+    totalAmount: 9000,
+    installments: 3,
+    note: 'Geladeira nova',
+  }, stamp);
+  data = parcelado.next;
+  assert.equal(parcelado.expenseIds.length, 3);
+  assert.deepEqual(
+    parcelado.expenseIds.map((id) => data.expenses[id].dueDate),
+    ['2026-12-06', '2027-01-06', '2027-02-06'],
+  );
+
+  // Simplified card purchases NEVER debit cash/bank and NEVER clog outstanding accounts
+  assert.equal(analytics.balancesAtDate(data, '2026-12-31').bank, 28000);
+  assert.equal(analytics.balancesAtDate(data, '2026-12-31').cash, 3500);
+  assert.equal(outstandingMod.outstandingAccounts(data, '2026-12-31').length, 0);
+  assert.equal(statements.unassignedCardPurchases(data).length, 0);
+
+  // 3) Card bill payment of R$ 10.000 from Bank (covers R$ 4.000 hotel + R$ 6.000 family)
+  data = creditCards.recordCardBillPayment(data, {
+    id: 'pay-card-1',
+    date: '2026-12-15',
+    wallet: 'bank',
+    amount: 10000,
+    note: 'Faturas de dezembro',
+  }, stamp);
+
+  // Bank drops by exact R$ 10.000 -> 50000 - 22000 - 10000 = 18000
+  assert.equal(analytics.balancesAtDate(data, '2026-12-31').bank, 18000);
+
+  // Overview separates hotel operational cost (26.000), card payments (10.000) and estimated personal (7.500)
+  const ov = overviewMod.financeOverview(data, { from: '2026-12-01', to: '2026-12-31' }, '2026-12-31');
+  assert.equal(ov.expenses, 26000); // 22.000 Aluguel + 1.000 Café + 3.000 Manutenção (parcela 1/3)
+  assert.equal(ov.expensesPaid, 22000); // Direct operational only (excludes card payment & personal)
+  assert.equal(ov.costs.breakfast, 1000); // Card breakfast purchase enters breakfast cost!
+  assert.equal(ov.cardPaymentsPaid, 10000);
+  assert.equal(ov.hotelCardPurchases, 4000);
+  assert.equal(ov.cardNetDifference, 6000);
+  assert.equal(ov.cardPersonalEstimated, 6000);
+  assert.equal(ov.personalPaid, 1500);
+  assert.equal(ov.personalEstimatedTotal, 7500);
+  assert.equal(ov.outflow, 33500); // 22.000 + 1.500 + 10.000 matches cash+bank drop!
+
+  // Future installments (Jan + Feb = R$ 6.000) reported cleanly in cardPeriodSummary
+  const summaryDec = creditCards.cardPeriodSummary(data, { from: '2026-12-01', to: '2026-12-31' });
+  assert.equal(summaryDec.futureHotelCardInstallments, 6000);
+  assert.equal(summaryDec.totalPersonalEstimated, 7500);
+
+  // Next month (January) receives ONLY parcela 2/3 (R$ 3.000) in Manutenção!
+  const ovJan = overviewMod.financeOverview(data, { from: '2027-01-01', to: '2027-01-31' }, '2027-01-31');
+  assert.equal(ovJan.expenses, 3000);
+  assert.equal(ovJan.hotelCardPurchases, 3000);
+  assert.equal(ovJan.cardPaymentsPaid, 0);
+  assert.equal(ovJan.cardNetDifference, -3000);
+  assert.equal(ovJan.cardPersonalEstimated, 0);
+
+  // Accounting export reconciles to 0.00 difference and marks card payment & simplified card purchases cleanly
+  const report = accounting.buildMonthlyAccountingReport(data, '2026-12');
+  assert.equal(report.wallets.every((w) => w.difference === 0), true);
+  assert.equal(report.totals.pendingMonth, 0);
+  assert.equal(report.cardSummary.cardPaymentsPaid, 10000);
+  assert.equal(report.cardSummary.hotelCardPurchases, 4000);
+  assert.equal(report.cardSummary.cardPersonalEstimated, 6000);
+  assert.ok(report.payments.some((p) => p.type === 'Pagamento de cartão' && p.amount === 10000));
 });

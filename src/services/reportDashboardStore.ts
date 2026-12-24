@@ -307,6 +307,85 @@ export function createDefaultDashboards(): ReportDashboardTab[] {
         },
       ],
     },
+    {
+      id: 'pessoal-cartoes',
+      name: 'Pessoal & Cartões',
+      widgets: [
+        {
+          id: 'w-pessoal-kpis',
+          title: 'Resumo de gastos pessoais e cartões',
+          description: 'Visão consolidada de retiradas diretas, uso pessoal estimado nos cartões e pagamentos de faturas no período.',
+          chartType: 'kpi',
+          dimension: 'timeline',
+          size: 'full',
+          height: 'compact',
+          series: [
+            { id: 's-pk-tot', metricId: 'personal_total_estimated', label: 'Gastos pessoais (total est.)', color: '#9333ea' },
+            { id: 's-pk-dir', metricId: 'personal_direct', label: 'Retiradas diretas', color: '#be185d' },
+            { id: 's-pk-crd', metricId: 'personal_card_estimated', label: 'Pessoal no cartão (est.)', color: '#7b5cb8' },
+            { id: 's-pk-pay', metricId: 'card_payments', label: 'Pagamentos de cartões', color: '#334155' },
+            { id: 's-pk-hot', metricId: 'card_hotel_purchases', label: 'Compras do hotel (cartão)', color: '#2563eb' },
+          ],
+          style: styleWith({ paletteId: 'hotel', showComparison: true }),
+        },
+        {
+          id: 'w-pessoal-composicao',
+          title: 'Evolução dos gastos pessoais (Direto + Cartão)',
+          description: 'Acompanhe retiradas diretas do Banco/Cofre somadas à estimativa de consumo familiar nos cartões pagos pelo hotel.',
+          chartType: 'stacked_bar',
+          dimension: 'timeline',
+          size: 'half',
+          height: 'normal',
+          series: [
+            { id: 's-pc-dir', metricId: 'personal_direct', label: 'Retiradas diretas', color: '#be185d' },
+            { id: 's-pc-crd', metricId: 'personal_card_estimated', label: 'Pessoal no cartão (est.)', color: '#9333ea' },
+          ],
+          style: styleWith({ paletteId: 'terracotta', showGrid: true }),
+        },
+        {
+          id: 'w-lucro-vs-pessoal',
+          title: 'Lucro do hotel vs. Gastos pessoais estimados',
+          description: 'Compare o resultado operacional gerado pelo hotel com o total retirado/consumido pela família no mesmo período.',
+          chartType: 'composed',
+          dimension: 'timeline',
+          size: 'half',
+          height: 'normal',
+          series: [
+            { id: 's-lp-luc', metricId: 'profit_estimated', label: 'Lucro operacional do hotel', color: '#147d6b', visualType: 'bar' },
+            { id: 's-lp-pes', metricId: 'personal_total_estimated', label: 'Gastos pessoais (est.)', color: '#9333ea', visualType: 'line' },
+          ],
+          style: styleWith({ paletteId: 'hotel', showGrid: true }),
+        },
+        {
+          id: 'w-cartoes-raiox',
+          title: 'Raio-X dos cartões: Pago no caixa vs. Compras do hotel',
+          description: 'Total pago de faturas pelo banco/cofre comparado às compras/parcelas do hotel registradas no cartão.',
+          chartType: 'composed',
+          dimension: 'timeline',
+          size: 'half',
+          height: 'normal',
+          series: [
+            { id: 's-cx-pay', metricId: 'card_payments', label: 'Pagamentos de cartão (Caixa)', color: '#334155', visualType: 'bar' },
+            { id: 's-cx-hot', metricId: 'card_hotel_purchases', label: 'Compras do hotel (Cartão)', color: '#2563eb', visualType: 'bar' },
+            { id: 's-cx-pes', metricId: 'personal_card_estimated', label: 'Diferença pessoal (est.)', color: '#9333ea', visualType: 'line' },
+          ],
+          style: styleWith({ paletteId: 'ocean', showGrid: true }),
+        },
+        {
+          id: 'w-cartoes-categorias',
+          title: 'Compras do hotel no cartão por categoria',
+          description: 'Para onde foram as compras do hotel feitas no cartão de crédito (Café da Manhã, Manutenção, Estoque, etc.).',
+          chartType: 'donut',
+          dimension: 'expense_category',
+          size: 'half',
+          height: 'normal',
+          series: [
+            { id: 's-cc-cat', metricId: 'card_hotel_purchases', label: 'Compras no cartão', color: '#2563eb' },
+          ],
+          style: styleWith({ paletteId: 'hotel', topN: 6 }),
+        },
+      ],
+    },
   ];
 }
 
@@ -316,6 +395,7 @@ export function createDefaultConfig(): ReportDashboardsConfig {
     version: 1,
     activeDashboardId: dashboards[0].id,
     dashboards,
+    seededTabs: ['pessoal-cartoes'],
   };
 }
 
@@ -335,6 +415,86 @@ function uid(prefix: string): string {
 }
 
 export const CHART_TEMPLATES: ChartTemplate[] = [
+  {
+    id: 'tpl-pessoal-evolucao',
+    name: 'Gastos pessoais (Direto + Cartão)',
+    category: 'Pessoal & Cartões',
+    description: 'Acompanhe a evolução de retiradas diretas e consumo pessoal estimado nos cartões.',
+    build: () => ({
+      id: uid('w'),
+      title: 'Evolução dos gastos pessoais',
+      description: 'Retiradas diretas no Banco/Cofre somadas ao uso pessoal estimado nos cartões.',
+      chartType: 'stacked_bar',
+      dimension: 'timeline',
+      size: 'half',
+      height: 'normal',
+      series: [
+        { id: uid('s'), metricId: 'personal_direct', label: 'Retiradas diretas', color: '#be185d' },
+        { id: uid('s'), metricId: 'personal_card_estimated', label: 'Pessoal no cartão (est.)', color: '#9333ea' },
+      ],
+      style: styleWith({ paletteId: 'terracotta' }),
+    }),
+  },
+  {
+    id: 'tpl-lucro-vs-pessoal',
+    name: 'Lucro do hotel vs. Gastos pessoais',
+    category: 'Pessoal & Cartões',
+    description: 'Veja se as retiradas da família estão dentro do lucro operacional gerado pelo hotel.',
+    build: () => ({
+      id: uid('w'),
+      title: 'Lucro do hotel vs. Gastos pessoais',
+      description: 'Lucro operacional estimado comparado ao total de gastos pessoais estimados.',
+      chartType: 'composed',
+      dimension: 'timeline',
+      size: 'half',
+      height: 'normal',
+      series: [
+        { id: uid('s'), metricId: 'profit_estimated', label: 'Lucro operacional', color: '#147d6b', visualType: 'bar' },
+        { id: uid('s'), metricId: 'personal_total_estimated', label: 'Gastos pessoais (est.)', color: '#9333ea', visualType: 'line' },
+      ],
+      style: styleWith({ paletteId: 'hotel' }),
+    }),
+  },
+  {
+    id: 'tpl-cartoes-raiox',
+    name: 'Raio-X dos Cartões (Caixa vs. Hotel)',
+    category: 'Pessoal & Cartões',
+    description: 'Compare o total pago em cartões com as compras do hotel no cartão e a diferença pessoal.',
+    build: () => ({
+      id: uid('w'),
+      title: 'Raio-X dos Cartões',
+      description: 'Pagamentos de cartão pelo banco/cofre versus compras do hotel registradas no cartão.',
+      chartType: 'composed',
+      dimension: 'timeline',
+      size: 'full',
+      height: 'normal',
+      series: [
+        { id: uid('s'), metricId: 'card_payments', label: 'Pagamentos de cartão', color: '#334155', visualType: 'bar' },
+        { id: uid('s'), metricId: 'card_hotel_purchases', label: 'Compras do hotel (cartão)', color: '#2563eb', visualType: 'bar' },
+        { id: uid('s'), metricId: 'personal_card_estimated', label: 'Diferença pessoal (est.)', color: '#9333ea', visualType: 'line' },
+      ],
+      style: styleWith({ paletteId: 'ocean' }),
+    }),
+  },
+  {
+    id: 'tpl-cartoes-categorias',
+    name: 'Compras no cartão por categoria',
+    category: 'Pessoal & Cartões',
+    description: 'Distribuição das compras do hotel no cartão (Café, Manutenção, Estoque, etc.).',
+    build: () => ({
+      id: uid('w'),
+      title: 'Compras do hotel no cartão por categoria',
+      description: 'Participação de cada categoria nas compras do hotel no cartão de crédito.',
+      chartType: 'donut',
+      dimension: 'expense_category',
+      size: 'half',
+      height: 'normal',
+      series: [
+        { id: uid('s'), metricId: 'card_hotel_purchases', label: 'Compras no cartão', color: '#2563eb' },
+      ],
+      style: styleWith({ paletteId: 'hotel', topN: 6 }),
+    }),
+  },
   {
     id: 'tpl-oyo-flow',
     name: 'OYO retido vs Taxa no balcão',
@@ -600,6 +760,14 @@ export function normalizeDashboardsConfig(raw: unknown): ReportDashboardsConfig 
     dashboards.push({ id, name, widgets });
   }
   if (dashboards.length === 0) return createDefaultConfig();
+  const seededTabs = Array.isArray(obj.seededTabs)
+    ? obj.seededTabs.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+    : [];
+  if (!dashboards.some((d) => d.id === 'pessoal-cartoes') && !seededTabs.includes('pessoal-cartoes')) {
+    const personalTab = createDefaultDashboards().find((d) => d.id === 'pessoal-cartoes');
+    if (personalTab) dashboards.push(personalTab);
+  }
+  const nextSeeded = seededTabs.includes('pessoal-cartoes') ? seededTabs : [...seededTabs, 'pessoal-cartoes'];
   const activeDashboardId = typeof obj.activeDashboardId === 'string' && dashboards.some((d) => d.id === obj.activeDashboardId)
     ? obj.activeDashboardId
     : dashboards[0].id;
@@ -607,6 +775,7 @@ export function normalizeDashboardsConfig(raw: unknown): ReportDashboardsConfig 
     version: 1,
     activeDashboardId,
     dashboards,
+    seededTabs: nextSeeded,
     ...(typeof obj.updatedAt === 'string' ? { updatedAt: obj.updatedAt } : {}),
   };
 }

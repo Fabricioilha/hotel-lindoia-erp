@@ -1,4 +1,4 @@
-import { expenseCategoryAllocations, financeReceiptItems, isOyoFeeItem, type FinanceData, type FinanceExpense, type FinanceIncome, type FinanceIncomeItem, type FinancePaymentMethod, type FinancePaymentEvent } from '../types/finance';
+import { expenseCategoryAllocations, financeReceiptItems, isCardPaymentExpense, isOyoFeeItem, isSimplifiedCardPurchase, type FinanceData, type FinanceExpense, type FinanceIncome, type FinanceIncomeItem, type FinancePaymentMethod, type FinancePaymentEvent } from '../types/finance';
 import { balancesAtDate, personalRegisteredExpenses, registeredExpenses } from './financeAnalytics';
 import { expenseRegistrationDate } from './cardStatements';
 import { expensePaymentEvents, financeCents, financeDateBuckets, payrollPaymentEvents, splitCentsByExpenseCategories, type FinanceGranularity } from './financePayments';
@@ -29,7 +29,7 @@ function isBreakfastSupplyExpense(expense: FinanceExpense) {
 export function breakfastCostRows(data: FinanceData, range: FinanceRange): { date: string; amount: number }[] {
   const rows: { date: string; amount: number }[] = [];
   for (const expense of Object.values(data.expenses)) {
-    if (data.suppressed[expense.id]) continue;
+    if (data.suppressed[expense.id] || isCardPaymentExpense(expense)) continue;
     if (isI9Expense(expense)) {
       expensePaymentEvents(expense).filter((payment) => payment.date >= range.from && payment.date <= range.to)
         .forEach((payment) => rows.push({ date: payment.date, amount: payment.amount }));
@@ -78,6 +78,8 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
   let sentToOyo = 0;
   const paid = { cash: 0, bank: 0, oyo: 0 };
   let personalPaidCents = 0;
+  let cardPaymentsPaidCents = 0;
+  let hotelCardPurchasesCents = 0;
   const categories = new Map<string, number>();
 
   for (const [id, sale] of Object.entries(data.geladeiraSales ?? {})) {
@@ -117,7 +119,7 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
   }
 
   function collectPayments(
-    entry: Pick<FinanceExpense, 'category' | 'plannedAmount' | 'isPersonal' | 'categoryBreakdown'> | string,
+    entry: Pick<FinanceExpense, 'category' | 'plannedAmount' | 'isPersonal' | 'isCardPayment' | 'categoryBreakdown'> | string,
     events: FinancePaymentEvent[],
   ) {
     for (const event of events) {
@@ -129,6 +131,8 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
       if (event.wallet !== 'oyo') day.outgoing += amount;
       if (typeof entry === 'string') {
         categories.set(entry, (categories.get(entry) ?? 0) + amount);
+      } else if (isCardPaymentExpense(entry)) {
+        cardPaymentsPaidCents += amount;
       } else {
         for (const slice of splitCentsByExpenseCategories(entry, amount)) {
           if (slice.isPersonal) personalPaidCents += slice.cents;
@@ -139,6 +143,16 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
   }
   for (const entry of Object.values(data.expenses)) {
     if (data.suppressed[entry.id]) continue;
+    if (isSimplifiedCardPurchase(entry)) {
+      const regDate = expenseRegistrationDate(data, entry);
+      if (inPeriod(regDate)) {
+        for (const alloc of expenseCategoryAllocations(entry)) {
+          if (!alloc.isPersonal && Number.isFinite(alloc.amount)) {
+            hotelCardPurchasesCents += financeCents(alloc.amount);
+          }
+        }
+      }
+    }
     collectPayments(entry, expensePaymentEvents(entry));
   }
   for (const entry of Object.values(data.payroll)) {
@@ -147,6 +161,8 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
   const plannedExpenses = registeredExpenses(data).reduce((sum, entry) => dueInPeriod(entry.date) && Number.isFinite(entry.amount) ? sum + financeCents(entry.amount) : sum, 0);
   const personalRegistered = personalRegisteredExpenses(data).reduce((sum, entry) => dueInPeriod(entry.date) && Number.isFinite(entry.amount) ? sum + financeCents(entry.amount) : sum, 0);
   const breakfastCosts = breakfastCostRows(data, { from: range.from, to: asOf }).reduce((sum, entry) => sum + financeCents(entry.amount), 0);
+  const cardNetDifferenceCents = cardPaymentsPaidCents - hotelCardPurchasesCents;
+  const cardPersonalEstimatedCents = Math.max(0, cardNetDifferenceCents);
 
   return {
     asOf,
@@ -159,9 +175,14 @@ export function financeOverview(data: FinanceData, range: FinanceRange, today: s
     costs: { breakfast: breakfastCosts / 100 },
     profit: { breakfast: (sales.breakfast - breakfastCosts) / 100 },
     expenses: plannedExpenses / 100,
-    expensesPaid: (paid.cash + paid.bank + paid.oyo - personalPaidCents) / 100,
+    expensesPaid: (paid.cash + paid.bank + paid.oyo - personalPaidCents - cardPaymentsPaidCents) / 100,
     personalTotal: personalRegistered / 100,
     personalPaid: personalPaidCents / 100,
+    cardPaymentsPaid: cardPaymentsPaidCents / 100,
+    hotelCardPurchases: hotelCardPurchasesCents / 100,
+    cardNetDifference: cardNetDifferenceCents / 100,
+    cardPersonalEstimated: cardPersonalEstimatedCents / 100,
+    personalEstimatedTotal: (personalPaidCents + cardPersonalEstimatedCents) / 100,
     compensated: paid.oyo / 100,
     received: (methods.cash + methods.credit + methods.debit + methods.pix + methods.bank_transfer + repasses) / 100,
     outflow: (paid.cash + paid.bank + sentToOyo) / 100,

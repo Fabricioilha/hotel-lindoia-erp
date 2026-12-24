@@ -175,7 +175,7 @@ export function stockPurchaseExpense(movement: StockMovement): FinanceExpense | 
     paidCash: movement.entryPayment === 'caixa' ? amount : 0,
     paidBank: movement.entryPayment === 'banco' ? amount : 0,
     ...(movement.entryPayment === 'caixa' ? { purchaseMethod: 'cash' as const } : movement.entryPayment === 'banco' ? { purchaseMethod: 'pix' as const }
-      : movement.entryPayment === 'cartao' ? { purchaseMethod: 'card' as const, ...(movement.entryCard ? { cardCategory: movement.entryCard } : {}) } : {}),
+      : movement.entryPayment === 'cartao' ? { purchaseMethod: 'card' as const, purchaseDate: dueDate, ...(movement.entryCard ? { cardCategory: movement.entryCard } : { simplifiedCard: true }) } : {}),
     note: [movement.category === 'cafe_manha' ? 'Compra vinculada ao suprimento do café da manhã' : '', `Entrada de estoque: ${movement.quantity} ${movement.unit} de ${movement.productName}`, movement.reference, movement.note,
       movement.entryPayment ? '' : 'Pagamento não informado no movimento histórico; confira a compra.'].filter(Boolean).join(' · '),
     createdAt: movement.createdAt, updatedAt: movement.createdAt,

@@ -25,6 +25,7 @@ export type MetricUnit = 'currency' | 'percent' | 'count' | 'minutes';
 
 export type MetricGroupId =
   | 'geral'
+  | 'pessoal'
   | 'oyo'
   | 'categorias'
   | 'cafe'
@@ -141,6 +142,7 @@ export interface ReportDashboardsConfig {
   version: 1;
   activeDashboardId?: string;
   dashboards: ReportDashboardTab[];
+  seededTabs?: string[];
   updatedAt?: string;
 }
 

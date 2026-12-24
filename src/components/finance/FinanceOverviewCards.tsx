@@ -28,8 +28,38 @@ export function FinanceOverviewCards({ data, overview, closings, oyoReadError, o
           help="Soma os pagamentos em espécie (recepção e cofre) e os repasses da OYO em dinheiro no período. Depósitos entre cofre e banco são movimentos internos." />
         <Metric label="Entrou em cartão" value={money(overview.cardGross)} tone="blue" detail={`${money(overview.cardNet)} após taxas registradas`}
           help="Soma crédito e débito na data registrada do recebimento. A linha de baixo mostra o valor líquido após as taxas da máquina registradas. A data de crédito pode diferir no extrato." />
-        <Metric label="Despesas do hotel" value={money(overview.expenses)} tone="coral" detail={`${money(overview.expensesPaid)} pagos no período${overview.personalTotal ? ` · Uso pessoal ${money(overview.personalTotal)}` : ''}`}
-          help="Compras no cartão entram pela data da compra; demais despesas e folha entram pelo vencimento. Retiradas e gastos marcados como Uso pessoal aparecem separados para não distorcer o custo do hotel." />
+        <Metric label="Despesas do hotel" value={money(overview.expenses)} tone="coral" detail={`${money(overview.expensesPaid)} pagos direto${overview.hotelCardPurchases ? ` · ${money(overview.hotelCardPurchases)} no cartão` : ''}`}
+          help="Soma os custos operacionais reais do hotel: despesas diretas, folha e compras/parcelas do hotel no cartão (divididas por parcela). Pagamentos de faturas e retiradas pessoais ficam separados abaixo." />
+      </div>
+    </section>
+    <section className="finance-summary-section" aria-labelledby="overview-card-personal-heading">
+      <h2 id="overview-card-personal-heading">Cartões e gastos pessoais</h2>
+      <div className="finance-metrics">
+        <Metric
+          label="Pagamentos de cartão (Caixa)"
+          value={money(overview.cardPaymentsPaid)}
+          tone="navy"
+          detail={overview.hotelCardPurchases > 0 ? `Compras do hotel no cartão: ${money(overview.hotelCardPurchases)}` : 'Saída do Banco/Cofre com cartões'}
+          help="Total pago em faturas de cartão saindo do Banco ou Cofre no período. Já reduz o saldo das carteiras, sem contar duas vezes nas despesas operacionais do hotel."
+        />
+        <Metric
+          label="Uso pessoal estimado (Cartão)"
+          value={money(overview.cardPersonalEstimated)}
+          tone={overview.cardPersonalEstimated > 0 ? 'coral' : 'green'}
+          detail={
+            overview.cardNetDifference < 0
+              ? `Compras superaram pagamentos em ${money(Math.abs(overview.cardNetDifference))}`
+              : 'Pagamentos de cartão − compras do hotel'
+          }
+          help="Diferença positiva entre o total pago em cartões e as compras do hotel registradas no cartão no período. No gráfico de Gastos Pessoais, o acumulado de vários meses elimina o descompasso do fechamento das faturas."
+        />
+        <Metric
+          label="Gastos pessoais totais (estimado)"
+          value={money(overview.personalEstimatedTotal)}
+          tone={overview.personalEstimatedTotal > 0 ? 'gold' : 'gray'}
+          detail={`Retiradas diretas ${money(overview.personalPaid)} + Cartão ${money(overview.cardPersonalEstimated)}`}
+          help="Soma as retiradas e gastos pessoais pagos diretamente pelo Banco/Cofre com a estimativa de consumo familiar nos cartões pagos pelo hotel."
+        />
       </div>
     </section>
     <section className="finance-summary-section" aria-labelledby="overview-sales-heading">

@@ -122,14 +122,38 @@ export async function createAccountingWorkbook(report: MonthlyAccountingReport):
     summary.getRow(row).height = 31; summary.getRow(row).alignment = { wrapText: true, vertical: 'middle' }; summary.getRow(row).font = { name: 'Calibri', size: 11 };
     for (let column = 2; column <= 7; column += 1) summary.getCell(row, column).numFmt = currencyFormat;
   });
+  const cardSectionStart = 25;
+  summary.mergeCells(`A${cardSectionStart}:G${cardSectionStart}`);
+  summary.getCell(`A${cardSectionStart}`).value = 'Cartão de crédito (Caixa vs. Compras do hotel)';
+  summary.getCell(`A${cardSectionStart}`).font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FF183C66' } };
+  summary.getRow(cardSectionStart + 1).values = ['Indicador', 'Valor (R$)', 'Critério'];
+  summary.mergeCells(`C${cardSectionStart + 1}:G${cardSectionStart + 1}`);
+  summary.getRow(cardSectionStart + 1).eachCell((cell) => { cell.fill = headerFill; cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } }; });
+  const paymentTypeRange = tableRange('Saídas', 'C', report.payments.length);
+  const cardRows = [
+    ['Pagamentos de cartão (saída de caixa)', report.cardSummary.cardPaymentsPaid, `SUMIF(${paymentTypeRange},"Pagamento de cartão",${paymentAmountRange})`, 'Valor total pago em faturas pelo Banco/Cofre no mês (já incluso nas saídas de caixa acima).'],
+    ['Compras do hotel no cartão (competência)', report.cardSummary.hotelCardPurchases, '', 'Compras/parcelas do hotel registradas nas categorias reais (não debitam o caixa novamente).'],
+    ['Uso pessoal estimado nos cartões', report.cardSummary.cardPersonalEstimated, '', 'Diferença positiva entre o total pago de cartões e as compras do hotel registradas no mês.'],
+  ] as const;
+  cardRows.forEach(([label, value, formula, note], index) => {
+    const row = cardSectionStart + 2 + index;
+    summary.getCell(row, 1).value = label;
+    summary.getCell(row, 2).value = formula ? { formula, result: value } : value;
+    summary.getCell(row, 2).numFmt = currencyFormat;
+    summary.mergeCells(row, 3, row, 7);
+    summary.getCell(row, 3).value = note;
+    summary.getRow(row).height = 28;
+    summary.getRow(row).font = { name: 'Calibri', size: 11, bold: index === 2 };
+    summary.getCell(row, 3).alignment = { wrapText: true, vertical: 'middle' };
+  });
   const notes = [
     'Saldo inicial: fechamento do mês anterior, incluindo saldos iniciais e ajustes históricos. Entradas/saídas na carteira incluem os ajustes detalhados na aba Ajustes de caixa. As transferências internas afetam as carteiras e se anulam no resultado conjunto.',
     `${report.legacyPaymentCount} parcela(s) de pagamento neste mês sem data histórica informada: o vencimento foi usado e a origem da data consta na aba Saídas.`,
     'Os lançamentos operacionais de hospedagens, reservas, extras, frigobar, estoque e recepção são conciliados na mesma leitura. Registros anulados não são recriados no relatório.',
   ];
-  notes.forEach((note, index) => { const row = 26 + index * 2; summary.mergeCells(row, 1, row, 7); summary.getCell(row, 1).value = note; summary.getCell(row, 1).alignment = { wrapText: true, vertical: 'top' }; summary.getCell(row, 1).font = { name: 'Calibri', size: 11, color: { argb: 'FF47566B' } }; summary.getRow(row).height = textRowHeight(note, 150); });
+  notes.forEach((note, index) => { const row = 31 + index * 2; summary.mergeCells(row, 1, row, 7); summary.getCell(row, 1).value = note; summary.getCell(row, 1).alignment = { wrapText: true, vertical: 'top' }; summary.getCell(row, 1).font = { name: 'Calibri', size: 11, color: { argb: 'FF47566B' } }; summary.getRow(row).height = textRowHeight(note, 150); });
   summary.views = [{ state: 'frozen', ySplit: 5, showGridLines: false }];
-  summary.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1, printArea: 'A1:G31' };
+  summary.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1, printArea: 'A1:G36' };
   return workbook;
 }
 

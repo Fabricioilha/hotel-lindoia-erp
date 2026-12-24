@@ -126,12 +126,16 @@ export interface FinanceExpense {
   paidOyo?: number;
   paidDate?: string;
   payments?: Record<string, FinancePaymentEvent>;
-  // Forma escolhida na compra; compras no cartão guardam o cartão e só debitam as carteiras quando a fatura é paga.
+  // Forma escolhida na compra; compras no cartão guardam o destino real e não debitam as carteiras na compra.
   purchaseMethod?: PurchaseMethod;
   purchaseDate?: string;
   cardCategory?: string;
   cardId?: string;
   cardStatementId?: string;
+  /** Compra no cartão no fluxo simplificado (sem vínculo a um cartão/fatura específicos; debitada via Pagamento de Cartão). */
+  simplifiedCard?: boolean;
+  /** Pagamento de fatura/cartão saindo do Banco ou Cofre; debita o caixa sem entrar como custo operacional do hotel. */
+  isCardPayment?: boolean;
   isPersonal?: boolean;
   categoryBreakdown?: ExpenseCategoryAllocation[];
   installment?: ExpenseInstallmentMeta;
@@ -350,6 +354,7 @@ export const EXPENSE_CATEGORIES = [
 
 export const CARD_CATEGORY_PREFIX = 'Cartão';
 export const PERSONAL_EXPENSE_CATEGORY = 'Retirada / Uso pessoal';
+export const CARD_PAYMENT_CATEGORY = 'Pagamento de Cartão';
 
 export function cardCategoryName(bank: string, holder: string) {
   return `${CARD_CATEGORY_PREFIX} ${bank.trim()} · ${holder.trim()}`;
@@ -360,7 +365,21 @@ export function isCardCategory(category: string) {
 }
 
 export function isLegacyCardExpenseCategory(category: string) {
-  return isCardCategory(category) || category.trim().toLocaleLowerCase('pt-BR') === 'cartões';
+  const normalized = category.trim().toLocaleLowerCase('pt-BR');
+  return isCardCategory(category)
+    || normalized === 'cartões'
+    || normalized === CARD_PAYMENT_CATEGORY.toLocaleLowerCase('pt-BR');
+}
+
+export function isCardPaymentExpense(expense: Pick<FinanceExpense, 'category' | 'isCardPayment'>) {
+  return Boolean(expense.isCardPayment || expense.category === CARD_PAYMENT_CATEGORY);
+}
+
+export function isSimplifiedCardPurchase(
+  expense: Pick<FinanceExpense, 'purchaseMethod' | 'simplifiedCard' | 'cardCategory' | 'cardStatementId'>,
+) {
+  return expense.purchaseMethod === 'card'
+    && Boolean(expense.simplifiedCard || (!expense.cardCategory && !expense.cardStatementId));
 }
 
 export function isPersonalExpense(expense: Pick<FinanceExpense, 'category' | 'isPersonal'>) {

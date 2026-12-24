@@ -339,6 +339,8 @@ const upsertIncome = (txApp, entry, isSuppressed, expectedVersion) => {
 const serializeExpenseMeta = (entry) => {
   const meta = {}
   if (entry.isPersonal) meta.isPersonal = true
+  if (entry.isCardPayment) meta.isCardPayment = true
+  if (entry.simplifiedCard) meta.simplifiedCard = true
   if (Array.isArray(entry.categoryBreakdown) && entry.categoryBreakdown.length > 0) meta.categoryBreakdown = entry.categoryBreakdown
   if (entry.installment && typeof entry.installment === "object") meta.installment = entry.installment
   if (entry.invoiceId) meta.invoiceId = String(entry.invoiceId)
@@ -365,10 +367,12 @@ const upsertExpense = (txApp, entry, isSuppressed, expectedVersion) => {
   const paidBankCents = toCents(entry.paidBank || 0)
   const paidOyoCents = toCents(entry.paidOyo || 0)
   const paidTotalCents = paidCashCents + paidBankCents + paidOyoCents
-  const pendingCents = Math.max(0, plannedCents - paidTotalCents)
+  const isSimplifiedCard = entry.purchaseMethod === "card"
+    && Boolean(entry.simplifiedCard || (!entry.cardCategory && !entry.cardStatementId))
+  const pendingCents = isSimplifiedCard ? 0 : Math.max(0, plannedCents - paidTotalCents)
   let status = "pending"
   if (isSuppressed) status = "suppressed"
-  else if (pendingCents <= 0) status = "settled"
+  else if (isSimplifiedCard || pendingCents <= 0) status = "settled"
   else if (entry.purchaseMethod === "card" && !entry.cardStatementId) status = "unassigned_card"
   else if (paidTotalCents > 0) status = "partial"
 
@@ -952,6 +956,8 @@ const recordToExpense = (rec, paymentMap) => {
   const meta = decodeJsonField(rec, "items_json", null)
   if (meta && typeof meta === "object" && !Array.isArray(meta)) {
     if (meta.isPersonal) out.isPersonal = true
+    if (meta.isCardPayment) out.isCardPayment = true
+    if (meta.simplifiedCard) out.simplifiedCard = true
     if (Array.isArray(meta.categoryBreakdown) && meta.categoryBreakdown.length > 0) out.categoryBreakdown = meta.categoryBreakdown
     if (meta.installment && typeof meta.installment === "object") out.installment = meta.installment
     if (meta.invoiceId) out.invoiceId = String(meta.invoiceId)

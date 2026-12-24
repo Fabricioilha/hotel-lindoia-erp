@@ -425,6 +425,11 @@ export function RelatoriosFinanceiros() {
       ['Receita atribuída ao café da manhã (R$)', current.overview.sales.breakfast, report.previous?.overview.sales.breakfast ?? ''],
       ['Custo do café da manhã (R$)', current.overview.costs.breakfast, report.previous?.overview.costs.breakfast ?? ''],
       ['Lucro do café da manhã (R$)', current.overview.profit.breakfast, report.previous?.overview.profit.breakfast ?? ''],
+      ['Pagamentos de cartões - caixa (R$)', current.overview.cardPaymentsPaid, report.previous?.overview.cardPaymentsPaid ?? ''],
+      ['Compras do hotel no cartão (R$)', current.overview.hotelCardPurchases, report.previous?.overview.hotelCardPurchases ?? ''],
+      ['Retiradas pessoais diretas (R$)', current.overview.personalPaid, report.previous?.overview.personalPaid ?? ''],
+      ['Uso pessoal estimado no cartão (R$)', current.overview.cardPersonalEstimated, report.previous?.overview.cardPersonalEstimated ?? ''],
+      ['Gastos pessoais totais estimados (R$)', current.overview.personalEstimatedTotal, report.previous?.overview.personalEstimatedTotal ?? ''],
       [],
       ['Início', 'Fim', ...(cash ? ['Entradas (R$)', 'Saídas (R$)'] : ['Faturamento (R$)', 'Despesas registradas (R$)'])],
       ...current.points.map((point) => [point.from, point.to, ...(cash ? [point.incoming, point.outgoing] : [point.revenue, point.expenses])]),
@@ -578,6 +583,10 @@ export function RelatoriosFinanceiros() {
               detail={`Receita ${money(overview?.sales.breakfast ?? 0)} · custo ${money(overview?.costs.breakfast ?? 0)}`} negative={(overview?.profit.breakfast ?? 0) < 0}
               help="Receita atribuída aos recebimentos classificados como café, menos compras registradas para os suprimentos e pagamentos efetuados à I9 no período."
               trend={metricTrend(reportChange(overview?.profit.breakfast ?? 0, previous?.overview.profit.breakfast ?? null), comparisonLabel)} />
+            <FinanceMetric label="Gastos pessoais (estimado)" value={money(overview?.personalEstimatedTotal ?? 0)} tone="gold" icon={<ReportIcon name="expense" />}
+              detail={`Direto ${money(overview?.personalPaid ?? 0)} · Cartão ${money(overview?.cardPersonalEstimated ?? 0)}`}
+              help="Soma as retiradas pessoais diretas do Banco/Cofre com a diferença positiva entre pagamentos de cartão e compras do hotel no cartão. Veja detalhes na aba Pessoal & Cartões."
+              trend={metricTrend(reportChange(overview?.personalEstimatedTotal ?? 0, previous?.overview.personalEstimatedTotal ?? null), comparisonLabel, { lessIsBetter: true })} />
           </>}
         </section>
 

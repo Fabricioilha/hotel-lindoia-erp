@@ -18,7 +18,6 @@ import {
   type StockProduct,
 } from '../../types/inventory';
 import { MANAGEMENT_COLLECTION_REASON } from '../../types/reception';
-import { cardDisplayCategory, listAllCreditCards, statementDueDateForPurchase } from '../../services/creditCards';
 import { findInvoiceExactDuplicate, findPossibleDuplicateRecords } from '../../services/duplicateDetection';
 import { financeCents, financeDateKeyFromTimestamp, financeDateLabel, financeMoney } from '../../services/financePayments';
 import { mergeProductRegistration } from '../../services/inventoryOperations';
@@ -105,7 +104,6 @@ export function PurchaseInvoiceModal({
     () => Object.values(inventory.suppliers).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
     [inventory.suppliers],
   );
-  const cards = useMemo(() => listAllCreditCards(finance), [finance]);
   const financeCategories = useMemo(
     () => [...new Set(finance.expenseCategories.filter((c) => !isLegacyCardExpenseCategory(c) && c !== PERSONAL_EXPENSE_CATEGORY))].sort((a, b) => a.localeCompare(b, 'pt-BR')),
     [finance.expenseCategories],
@@ -161,7 +159,7 @@ export function PurchaseInvoiceModal({
         date: initialCashOut.date,
         dueDates: [initialCashOut.date],
         installments: '1',
-        cardCategory: cards[0] ? cardDisplayCategory(cards[0]) : '',
+        cardCategory: '',
         linkedCashOutId: initialCashOut.id,
         linkedExpenseId: '',
         note: '',
@@ -174,7 +172,7 @@ export function PurchaseInvoiceModal({
       date: todayKey(),
       dueDates: [addDays(todayKey(), 30)],
       installments: '1',
-      cardCategory: cards[0] ? cardDisplayCategory(cards[0]) : '',
+      cardCategory: '',
       linkedCashOutId: '',
       linkedExpenseId: '',
       note: '',
@@ -317,7 +315,7 @@ export function PurchaseInvoiceModal({
         date: draft.boletos[0].dueDate,
         dueDates: draft.boletos.map((b) => b.dueDate),
         installments: String(draft.boletos.length),
-        cardCategory: cards[0] ? cardDisplayCategory(cards[0]) : '',
+        cardCategory: '',
         linkedCashOutId: '',
         linkedExpenseId: '',
         note: '',
@@ -470,17 +468,9 @@ export function PurchaseInvoiceModal({
       return base.map((row) => {
         if (row.id !== rowId) return row;
         const next = { ...row, ...patch };
-        if (patch.kind === 'card' && next.cardCategory) {
-          const cfg = cards.find((c) => cardDisplayCategory(c) === next.cardCategory);
-          if (cfg) {
-            try { next.dueDates = [statementDueDateForPurchase(cfg, date, 0)]; } catch { /* ignore */ }
-          }
-        }
-        if (patch.cardCategory) {
-          const cfg = cards.find((c) => cardDisplayCategory(c) === patch.cardCategory);
-          if (cfg) {
-            try { next.dueDates = [statementDueDateForPurchase(cfg, date, 0)]; } catch { /* ignore */ }
-          }
+        if (patch.kind === 'card') {
+          next.dueDates = [date];
+          next.cardCategory = '';
         }
         if (patch.kind === 'attendant_cash_out' && patch.linkedCashOutId) {
           const co = finance.cashOuts?.[patch.linkedCashOutId];
@@ -504,7 +494,7 @@ export function PurchaseInvoiceModal({
       date: matchDate,
       dueDates: [matchDate],
       installments: '1',
-      cardCategory: cards[0] ? cardDisplayCategory(cards[0]) : '',
+      cardCategory: '',
       linkedCashOutId: kind === 'cash_out' ? targetId : '',
       linkedExpenseId: kind === 'expense' ? targetId : '',
       note: '',
@@ -545,7 +535,6 @@ export function PurchaseInvoiceModal({
       ...(p.kind === 'boleto' ? { dueDates: p.dueDates.filter(Boolean) } : {}),
       ...(p.kind === 'card' ? {
         installments: Math.max(1, Math.trunc(Number(p.installments) || 1)),
-        cardCategory: p.cardCategory,
         dueDates: p.dueDates.filter(Boolean),
       } : {}),
       ...(p.kind === 'attendant_cash_out' ? { linkedCashOutId: p.linkedCashOutId } : {}),
@@ -852,24 +841,14 @@ export function PurchaseInvoiceModal({
                     {pay.kind === 'card' && (
                       <>
                         <label className="form-field">
-                          <span>Cartão *</span>
-                          <select required value={pay.cardCategory} onChange={(e) => updatePaymentRow(pay.id, { cardCategory: e.target.value })}>
-                            <option value="">Selecione o cartão</option>
-                            {cards.map((c) => {
-                              const label = cardDisplayCategory(c);
-                              return <option key={c.id} value={label}>{label} (fecha {c.closingDay} · vence {c.dueDay})</option>;
-                            })}
-                          </select>
-                        </label>
-                        <label className="form-field">
                           <span>Parcelas</span>
                           <select value={pay.installments} onChange={(e) => updatePaymentRow(pay.id, { installments: e.target.value })}>
-                            {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}×</option>)}
+                            {Array.from({ length: 24 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}×</option>)}
                           </select>
                         </label>
                         <label className="form-field">
-                          <span>Vencimento da 1ª fatura *</span>
-                          <DateInput name={`cardDue-${pay.id}`} required min={date} value={pay.dueDates[0] || ''} onValueChange={(v) => updatePaymentRow(pay.id, { dueDates: [v] })} />
+                          <span>1ª parcela (competência) *</span>
+                          <DateInput name={`cardDue-${pay.id}`} required min={date} value={pay.dueDates[0] || date} onValueChange={(v) => updatePaymentRow(pay.id, { dueDates: [v] })} />
                         </label>
                       </>
                     )}
@@ -956,7 +935,7 @@ export function PurchaseInvoiceModal({
                     date,
                     dueDates: [addDays(date, 30)],
                     installments: '1',
-                    cardCategory: cards[0] ? cardDisplayCategory(cards[0]) : '',
+                    cardCategory: '',
                     linkedCashOutId: '',
                     linkedExpenseId: '',
                     note: '',

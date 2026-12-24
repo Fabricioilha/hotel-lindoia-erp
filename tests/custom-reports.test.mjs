@@ -265,9 +265,23 @@ test('housekeeper performance computes completed rooms, avg cleaning minutes (ex
 });
 
 test('dashboard config sanitizer, on-demand source detection and FinanceRepository persistence routing work cleanly', () => {
-  // Invalid input falls back to curated 4 default dashboards
+  // Invalid input falls back to curated 5 default dashboards (including Pessoal & Cartões)
   const fallback = store.normalizeDashboardsConfig(null);
-  assert.equal(fallback.dashboards.length, 4);
+  assert.equal(fallback.dashboards.length, 5);
+  assert.equal(fallback.dashboards[4].id, 'pessoal-cartoes');
+
+  // Legacy saved config without pessoal-cartoes gets it auto-seeded once
+  const legacySaved = { version: 1, activeDashboardId: 'visao-geral', dashboards: fallback.dashboards.slice(0, 4) };
+  const migrated = store.normalizeDashboardsConfig(legacySaved);
+  assert.equal(migrated.dashboards.length, 5);
+  assert.ok(migrated.seededTabs.includes('pessoal-cartoes'));
+
+  // If user later deletes pessoal-cartoes (with seededTabs preserved), it stays deleted
+  const afterDelete = store.normalizeDashboardsConfig({
+    ...migrated,
+    dashboards: migrated.dashboards.filter((d) => d.id !== 'pessoal-cartoes'),
+  });
+  assert.equal(afterDelete.dashboards.length, 4);
 
   // On-demand operational sources: Visão Geral needs 0 extra operational subscriptions!
   const overviewSources = store.requiredSourcesForDashboard(fallback.dashboards[0]);
@@ -287,4 +301,67 @@ test('dashboard config sanitizer, on-demand source detection and FinanceReposito
   assert.equal(translated.hasFinanceUpdates, true);
   assert.deepEqual(translated.financeMutation.config.reportDashboards, fallback);
   assert.deepEqual(translated.stateUpdates, {});
+});
+
+test('personal spending and simplified credit card metrics compute accurately without double-counting operational expenses', () => {
+  const data = baseFinanceData();
+  data.expenses['card-cafe'] = {
+    id: 'card-cafe', dueDate: '2026-11-10', purchaseDate: '2026-11-10', category: 'Café da Manhã',
+    plannedAmount: 300, paidCash: 0, paidBank: 0, paidOyo: 0, purchaseMethod: 'card', simplifiedCard: true,
+    note: 'Mercado', createdAt: '2026-11-10T10:00:00Z', updatedAt: '2026-11-10T10:00:00Z',
+  };
+  data.expenses['card-manut'] = {
+    id: 'card-manut', dueDate: '2026-11-12', purchaseDate: '2026-11-12', category: 'Manutenção',
+    plannedAmount: 700, paidCash: 0, paidBank: 0, paidOyo: 0, purchaseMethod: 'card', simplifiedCard: true,
+    note: 'Tinta', createdAt: '2026-11-12T10:00:00Z', updatedAt: '2026-11-12T10:00:00Z',
+  };
+  data.expenses['card-pay-1'] = {
+    id: 'card-pay-1', dueDate: '2026-11-20', paidDate: '2026-11-20', category: 'Pagamento de Cartão',
+    isCardPayment: true, plannedAmount: 2600, paidCash: 0, paidBank: 2600, paidOyo: 0,
+    payments: { cp1: { id: 'cp1', date: '2026-11-20', wallet: 'bank', amount: 2600, dateSource: 'informed' } },
+    note: 'Fatura geral', createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:00:00Z',
+  };
+  data.expenses['pers-pix'] = {
+    id: 'pers-pix', dueDate: '2026-11-15', paidDate: '2026-11-15', category: 'Retirada / Uso pessoal',
+    isPersonal: true, plannedAmount: 500, paidCash: 500, paidBank: 0, paidOyo: 0,
+    payments: { pp1: { id: 'pp1', date: '2026-11-15', wallet: 'cash', amount: 500, dateSource: 'informed' } },
+    note: 'Retirada', createdAt: '2026-11-15T10:00:00Z', updatedAt: '2026-11-15T10:00:00Z',
+  };
+
+  const timelineWidget = {
+    id: 'w-pers', title: 'Pessoal', description: '', chartType: 'bar', dimension: 'timeline', size: 'full', height: 'normal',
+    series: [
+      { id: 'tot', metricId: 'personal_total_estimated', color: '#9333ea' },
+      { id: 'dir', metricId: 'personal_direct', color: '#be185d' },
+      { id: 'crd', metricId: 'personal_card_estimated', color: '#7b5cb8' },
+      { id: 'pay', metricId: 'card_payments', color: '#334155' },
+      { id: 'hot', metricId: 'card_hotel_purchases', color: '#2563eb' },
+      { id: 'opPaid', metricId: 'expenses_paid', color: '#c2410c' },
+    ],
+    style: { ...types.DEFAULT_CHART_STYLE, showComparison: false },
+  };
+  const res = engine.evaluateChartWidget(timelineWidget, {
+    data, range: { from: '2026-11-01', to: '2026-11-30' }, today: '2026-11-25', granularity: 'month',
+  });
+  const byId = Object.fromEntries(res.series.map((s) => [s.id, s.total]));
+  assert.equal(byId.pay, 2600);
+  assert.equal(byId.hot, 1000);
+  assert.equal(byId.crd, 1600);
+  assert.equal(byId.dir, 500);
+  assert.equal(byId.tot, 2100);
+  // expenses_paid stays pure operational (185.4 + 200 + 45 + 50 = 480.4), excluding card payment (2600) and personal (500)!
+  assert.equal(byId.opPaid, 480.4);
+
+  // Category donut for hotel card purchases
+  const catWidget = {
+    id: 'w-ccat', title: 'Compras cartão', description: '', chartType: 'donut', dimension: 'expense_category', size: 'half', height: 'normal',
+    series: [{ id: 's1', metricId: 'card_hotel_purchases', color: '#2563eb' }],
+    style: { ...types.DEFAULT_CHART_STYLE, showComparison: false },
+  };
+  const catRes = engine.evaluateChartWidget(catWidget, {
+    data, range: { from: '2026-11-01', to: '2026-11-30' }, today: '2026-11-25', granularity: 'month',
+  });
+  const byCat = Object.fromEntries(catRes.rows.map((r) => [r.label, r.values.s1]));
+  assert.equal(byCat['Manutenção'], 700);
+  assert.equal(byCat['Café da Manhã'], 300);
 });

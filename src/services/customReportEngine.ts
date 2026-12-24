@@ -5,7 +5,10 @@ import {
   expenseCategoryAllocations,
   financeReceiptItems,
   incomePaymentWallet,
+  isCardPaymentExpense,
   isOyoFeeItem,
+  isPersonalExpense,
+  isSimplifiedCardPurchase,
   payrollNet,
   type FinanceData,
   type FinanceIncome,
@@ -213,7 +216,7 @@ function computeTimelineSeries(
     }
     case 'expenses_paid': {
       for (const exp of Object.values(ctx.data.expenses)) {
-        if (ctx.data.suppressed[exp.id]) continue;
+        if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp)) continue;
         for (const ev of expensePaymentEvents(exp)) {
           if (!inRange(ev.date)) continue;
           if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
@@ -233,6 +236,99 @@ function computeTimelineSeries(
         }
       }
       return { values: centsArr.map((c) => c / 100), total: sumToTotal() / 100 };
+    }
+    case 'personal_direct': {
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp) || isSimplifiedCardPurchase(exp)) continue;
+        for (const ev of expensePaymentEvents(exp)) {
+          if (!inRange(ev.date) || ev.wallet === 'oyo') continue;
+          if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
+          const idx = indexOf(ev.date);
+          if (idx < 0 || idx >= n) continue;
+          for (const slice of splitCentsByExpenseCategories(exp, financeCents(ev.amount))) {
+            if (slice.isPersonal || isPersonalExpense(exp)) centsArr[idx] += slice.cents;
+          }
+        }
+      }
+      return { values: centsArr.map((c) => c / 100), total: sumToTotal() / 100 };
+    }
+    case 'card_payments': {
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id] || !isCardPaymentExpense(exp)) continue;
+        for (const ev of expensePaymentEvents(exp)) {
+          if (!inRange(ev.date) || ev.wallet === 'oyo') continue;
+          if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
+          const idx = indexOf(ev.date);
+          if (idx >= 0 && idx < n) centsArr[idx] += financeCents(ev.amount);
+        }
+      }
+      return { values: centsArr.map((c) => c / 100), total: sumToTotal() / 100 };
+    }
+    case 'card_hotel_purchases': {
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id] || !isSimplifiedCardPurchase(exp)) continue;
+        const dt = expenseRegistrationDate(ctx.data, exp);
+        if (!inRange(dt)) continue;
+        const idx = indexOf(dt);
+        if (idx < 0 || idx >= n) continue;
+        for (const alloc of expenseCategoryAllocations(exp)) {
+          if (alloc.isPersonal) continue;
+          centsArr[idx] += financeCents(alloc.amount);
+        }
+      }
+      return { values: centsArr.map((c) => c / 100), total: sumToTotal() / 100 };
+    }
+    case 'personal_card_estimated':
+    case 'personal_total_estimated': {
+      const cardPayArr = Array<number>(n).fill(0);
+      const hotelCardArr = Array<number>(n).fill(0);
+      const directArr = Array<number>(n).fill(0);
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id]) continue;
+        if (isCardPaymentExpense(exp)) {
+          for (const ev of expensePaymentEvents(exp)) {
+            if (!inRange(ev.date) || ev.wallet === 'oyo') continue;
+            if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
+            const idx = indexOf(ev.date);
+            if (idx >= 0 && idx < n) cardPayArr[idx] += financeCents(ev.amount);
+          }
+          continue;
+        }
+        if (isSimplifiedCardPurchase(exp)) {
+          const dt = expenseRegistrationDate(ctx.data, exp);
+          if (!inRange(dt)) continue;
+          const idx = indexOf(dt);
+          if (idx < 0 || idx >= n) continue;
+          for (const alloc of expenseCategoryAllocations(exp)) {
+            if (!alloc.isPersonal) hotelCardArr[idx] += financeCents(alloc.amount);
+          }
+          continue;
+        }
+        if (metricId === 'personal_total_estimated') {
+          for (const ev of expensePaymentEvents(exp)) {
+            if (!inRange(ev.date) || ev.wallet === 'oyo') continue;
+            if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
+            const idx = indexOf(ev.date);
+            if (idx < 0 || idx >= n) continue;
+            for (const slice of splitCentsByExpenseCategories(exp, financeCents(ev.amount))) {
+              if (slice.isPersonal || isPersonalExpense(exp)) directArr[idx] += slice.cents;
+            }
+          }
+        }
+      }
+      const totalCardPay = cardPayArr.reduce((s, v) => s + v, 0);
+      const totalHotelCard = hotelCardArr.reduce((s, v) => s + v, 0);
+      const totalDirect = directArr.reduce((s, v) => s + v, 0);
+      const periodCardPersonal = Math.max(0, totalCardPay - totalHotelCard);
+      const lagNote = totalCardPay < totalHotelCard
+        ? `Neste período, as compras do hotel no cartão superaram os pagamentos de cartão em R$ ${((totalHotelCard - totalCardPay) / 100).toFixed(2).replace('.', ',')} (efeito do fechamento entre meses).`
+        : undefined;
+      if (metricId === 'personal_card_estimated') {
+        const values = cardPayArr.map((p, i) => Math.max(0, p - hotelCardArr[i]) / 100);
+        return { values, total: periodCardPersonal / 100, note: lagNote };
+      }
+      const values = directArr.map((d, i) => (d + Math.max(0, cardPayArr[i] - hotelCardArr[i])) / 100);
+      return { values, total: (totalDirect + periodCardPersonal) / 100, note: lagNote };
     }
     case 'profit_estimated': {
       const rev = Array<number>(n).fill(0);
@@ -356,7 +452,7 @@ function computeTimelineSeries(
     case 'expense_by_category': {
       if (basis === 'cash') {
         for (const exp of Object.values(ctx.data.expenses)) {
-          if (ctx.data.suppressed[exp.id]) continue;
+          if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp)) continue;
           for (const ev of expensePaymentEvents(exp)) {
             if (!inRange(ev.date)) continue;
             if (walletFilter !== 'all' && ev.wallet !== walletFilter) continue;
@@ -381,7 +477,7 @@ function computeTimelineSeries(
         }
       } else {
         for (const exp of Object.values(ctx.data.expenses)) {
-          if (ctx.data.suppressed[exp.id]) continue;
+          if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp)) continue;
           const dt = expenseRegistrationDate(ctx.data, exp);
           if (!inRange(dt)) continue;
           const idx = indexOf(dt);
@@ -656,11 +752,24 @@ function computeCategoricalSeries(
   };
 
   if (dimension === 'expense_category') {
+    if (metricId === 'card_hotel_purchases') {
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id] || !isSimplifiedCardPurchase(exp)) continue;
+        const dt = expenseRegistrationDate(ctx.data, exp);
+        if (!inRange(dt)) continue;
+        for (const alloc of expenseCategoryAllocations(exp)) {
+          if (alloc.isPersonal) continue;
+          if (catSet && !catSet.has(normalizeText(alloc.category))) continue;
+          add(alloc.category, financeCents(alloc.amount));
+        }
+      }
+      return finalizeCents();
+    }
     const useCash = metricId === 'expenses_paid' || metricId === 'oyo_compensated' || (metricId === 'expense_by_category' && basis === 'cash');
     const onlyOyo = metricId === 'oyo_compensated';
     if (useCash) {
       for (const exp of Object.values(ctx.data.expenses)) {
-        if (ctx.data.suppressed[exp.id]) continue;
+        if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp)) continue;
         for (const ev of expensePaymentEvents(exp)) {
           if (!inRange(ev.date)) continue;
           if (onlyOyo && ev.wallet !== 'oyo') continue;
@@ -683,7 +792,7 @@ function computeCategoricalSeries(
       }
     } else {
       for (const exp of Object.values(ctx.data.expenses)) {
-        if (ctx.data.suppressed[exp.id]) continue;
+        if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp)) continue;
         const dt = expenseRegistrationDate(ctx.data, exp);
         if (!inRange(dt)) continue;
         for (const alloc of expenseCategoryAllocations(exp)) {
@@ -768,10 +877,58 @@ function computeCategoricalSeries(
       add(WALLET_LABELS.oyo, financeCents(b.oyo));
       return finalizeCents();
     }
+    if (metricId === 'personal_direct' || metricId === 'personal_total_estimated') {
+      let cardPayCents = 0;
+      let hotelCardCents = 0;
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id]) continue;
+        if (isCardPaymentExpense(exp)) {
+          if (metricId === 'personal_total_estimated') {
+            for (const ev of expensePaymentEvents(exp)) {
+              if (inRange(ev.date) && ev.wallet !== 'oyo') cardPayCents += financeCents(ev.amount);
+            }
+          }
+          continue;
+        }
+        if (isSimplifiedCardPurchase(exp)) {
+          if (metricId === 'personal_total_estimated') {
+            const dt = expenseRegistrationDate(ctx.data, exp);
+            if (inRange(dt)) {
+              for (const alloc of expenseCategoryAllocations(exp)) {
+                if (!alloc.isPersonal) hotelCardCents += financeCents(alloc.amount);
+              }
+            }
+          }
+          continue;
+        }
+        for (const ev of expensePaymentEvents(exp)) {
+          if (!inRange(ev.date) || ev.wallet === 'oyo') continue;
+          for (const slice of splitCentsByExpenseCategories(exp, financeCents(ev.amount))) {
+            if (slice.isPersonal || isPersonalExpense(exp)) {
+              add(`Retiradas diretas (${WALLET_LABELS[ev.wallet]})`, slice.cents);
+            }
+          }
+        }
+      }
+      if (metricId === 'personal_total_estimated') {
+        const cardEst = Math.max(0, cardPayCents - hotelCardCents);
+        if (cardEst > 0) add('Uso pessoal estimado (Cartões)', cardEst);
+      }
+      return finalizeCents();
+    }
+    if (metricId === 'card_payments') {
+      for (const exp of Object.values(ctx.data.expenses)) {
+        if (ctx.data.suppressed[exp.id] || !isCardPaymentExpense(exp)) continue;
+        for (const ev of expensePaymentEvents(exp)) {
+          if (inRange(ev.date) && ev.wallet !== 'oyo') add(WALLET_LABELS[ev.wallet], financeCents(ev.amount));
+        }
+      }
+      return finalizeCents();
+    }
     if (metricId === 'expenses_paid' || metricId === 'expense_by_category' || metricId === 'payroll_cost') {
       if (metricId !== 'payroll_cost') {
         for (const exp of Object.values(ctx.data.expenses)) {
-          if (ctx.data.suppressed[exp.id]) continue;
+          if (ctx.data.suppressed[exp.id] || isCardPaymentExpense(exp)) continue;
           if (catSet && !catSet.has(normalizeText(exp.category))) continue;
           for (const ev of expensePaymentEvents(exp)) {
             if (!inRange(ev.date)) continue;
