@@ -2,7 +2,7 @@
 
 ## Grade do funcionário
 
-A consulta de hoje e dos dias futuros usa as hospedagens e o índice de reservas carregados pelo adaptador PocketBase. A mudança de data aplica o período de entrada e saída a esses registros; todos os quartos cadastrados continuam na grade, mesmo sem ocupantes. Não chama a função Netlify de checkout para consultar o futuro.
+A consulta de hoje e dos dias futuros usa as hospedagens e o índice de reservas carregados pelo adaptador PocketBase. A mudança de data aplica o período de entrada e saída a esses registros; todos os quartos cadastrados continuam na grade, mesmo sem ocupantes. Não chama o serviço de checkout para consultar o futuro.
 
 Datas anteriores ainda usam o serviço de histórico, que inclui reservas encerradas. Se esse serviço falhar, a tela informa que o histórico está indisponível e não fica indefinidamente em “Carregando”. Falhas dos alertas de pendências são apresentadas separadamente e não bloqueiam a grade. A liberação de quarto continua dependendo do serviço de checkout para validar débitos com segurança.
 

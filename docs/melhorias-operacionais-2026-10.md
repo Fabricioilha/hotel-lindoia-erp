@@ -19,7 +19,7 @@ A seção de Reservas permanece para integrações futuras. Não foram introduzi
 
 Os recebimentos de hospedagem guardam valor bruto, percentual, taxa e líquido no próprio registro. A visão financeira gera as despesas de taxa a partir das entradas e materializa os registros financeiros de cartão ao salvar o Financeiro, mantendo a origem operacional como referência. Não substitua a receita bruta pelo líquido nas fórmulas existentes: isso descontaria a taxa novamente.
 
-Esta entrega está no projeto local. Para publicar, aplicar as migrações e hooks do PocketBase junto com o build e as funções Netlify da mesma versão. O servidor controla o acesso às taxas e aos novos recebimentos. Não houve escrita em dados de produção nem publicação nesta validação.
+Esta entrega está no projeto local. Para publicar a versão atual, aplique as migrações e hooks do PocketBase e siga [Publicação na Cloudflare](publicar-cloudflare.md). O servidor controla o acesso às taxas e aos novos recebimentos. Não houve escrita em dados de produção nem publicação nesta validação.
 
 ## Validação
 

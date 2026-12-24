@@ -18,21 +18,17 @@ Implementação local. Nenhum dado real foi corrigido, excluído ou migrado e ne
 
 ## Publicação necessária
 
-1. Instalar dependências com `npm ci` e executar `npm run build`.
-2. No projeto Netlify, configure `VITE_POCKETBASE_URL` para o frontend e, com escopo Functions, `POCKETBASE_URL`, `POCKETBASE_SUPERUSER_EMAIL` e `POCKETBASE_SUPERUSER_PASSWORD`. Nunca exponha as credenciais de superusuário no frontend nem no repositório.
-3. Aplique as migrações e hooks do PocketBase; as rotas do servidor validam os papéis, os registros de caixa e o vínculo de novas vendas com a hospedagem.
-4. Publicar o site e as funções do diretório `netlify/functions`. A configuração já está em `netlify.toml`.
-5. Conferir na interface Netlify a função `checkout-noon` como agendada e seu próximo horário de execução. Agendamentos executam apenas em publicação de produção, conforme a [documentação do Netlify](https://docs.netlify.com/build/functions/scheduled-functions/).
-6. Em ambiente de teste com credenciais próprias, conferir os dois perfis: checkout com saldo zero, bloqueio por dívida, recebimento de geladeira, consulta histórica e um plantão noturno. Validar também o agendamento e as regras no emulador ou homologação antes de produção.
-
-Sem essas configurações, checkout, alertas e consulta de quartos em outras datas mostram erro de serviço; não fazem checkout parcial pelo navegador. O ambiente local comum `vite` não executa Netlify Functions. Para teste integrado, usar Netlify Dev com um PocketBase de homologação.
+As instruções de publicação desta entrega foram substituídas pelo fluxo atual
+descrito em [Publicação na Cloudflare](publicar-cloudflare.md). Aplique também
+as migrações e hooks do PocketBase da versão publicada. Em homologação, confira
+os dois perfis, o checkout, o agendamento e as regras antes da produção.
 
 ## Verificação local
 
 Testes automatizados de checkout e ocupação, operações, financeiro, estoque, limpeza com simulação local de autorização e exportação contábil. TypeScript verifica frontend e servidor; ESLint e build de produção complementam a verificação. Os testes de serviço utilizam dados fictícios. Não substituem homologação visual autenticada nem o teste do agendamento real no PocketBase.
 
-A transação de checkout usa o nó operacional `erp_geral` para manter as verificações e alterações atômicas entre os módulos. Isso exige leitura do estado no servidor e pode ter custo/contensão em bases grandes. O histórico do caixa, em contraste, permanece limitado ao intervalo consultado. A função agendada do Netlify tem limite de execução: acompanhar os logs em produção.
+A transação de checkout usa o nó operacional `erp_geral` para manter as verificações e alterações atômicas entre os módulos. Isso exige leitura do estado no servidor e pode ter custo/contensão em bases grandes. O histórico do caixa, em contraste, permanece limitado ao intervalo consultado. Acompanhe os logs do agendamento em produção.
 
 ## Correção após publicação: ocupação antiga na grade
 
-A regra anterior havia removido a verificação da data de saída e tratava qualquer status `hospedado` como ocupação atual, inclusive em registros antigos nunca encerrados. A regra foi corrigida para exigir entrada ≤ dia consultado ≤ saída, tanto para reservas quanto para hospedagens da recepção (incluindo saída calculada pelas diárias). O dia de saída permanece ocupado até o checkout; datas futuras e passadas continuam consultáveis. O checkout automático foi limitado às saídas do dia para não transformar quartos de registros antigos em quartos sujos. Nenhum registro histórico foi excluído ou encerrado nessa correção. Republicar frontend e funções Netlify.
+A regra anterior havia removido a verificação da data de saída e tratava qualquer status `hospedado` como ocupação atual, inclusive em registros antigos nunca encerrados. A regra foi corrigida para exigir entrada ≤ dia consultado ≤ saída, tanto para reservas quanto para hospedagens da recepção (incluindo saída calculada pelas diárias). O dia de saída permanece ocupado até o checkout; datas futuras e passadas continuam consultáveis. O checkout automático foi limitado às saídas do dia para não transformar quartos de registros antigos em quartos sujos. Nenhum registro histórico foi excluído ou encerrado nessa correção. Para publicar a versão atual, consulte [Publicação na Cloudflare](publicar-cloudflare.md).
