@@ -199,11 +199,92 @@ export function increment(value: number): { [incrementKey]: number } {
 }
 
 const inFlight = new Map<string, ReturnType<typeof fetchState>>();
-const activeRefreshers = new Set<() => void>();
+type PolledSubscriber = {
+  root: string;
+  canCheckVersion: boolean;
+  onTick: (versions: Record<string, number | null> | null) => void;
+};
+const polledSubscribers = new Set<PolledSubscriber>();
+const POLL_INTERVAL_MS = 5000;
+let sharedPollTimer: number | null = null;
+let sharedPollInFlight: Promise<void> | null = null;
+let sharedPollQueuedForce = false;
+let batchVersionsSupported: boolean | null = null;
+let visibilityBound = false;
+
+type VersionsPollResult =
+  | { kind: 'ok'; versions: Record<string, number | null> }
+  | { kind: 'unsupported' }
+  | { kind: 'error' };
+
+async function fetchAllVersions(): Promise<VersionsPollResult> {
+  if (batchVersionsSupported === false) return { kind: 'unsupported' };
+  try {
+    const res = await pb.send<{ versions: Record<string, number | null> }>('/api/hotel/state/versions', {});
+    if (res && res.versions && typeof res.versions === 'object') {
+      batchVersionsSupported = true;
+      return { kind: 'ok', versions: res.versions };
+    }
+    return { kind: 'error' };
+  } catch (error) {
+    const status = error && typeof error === 'object' && 'status' in error ? Number((error as { status: unknown }).status) : 0;
+    if (status === 404) {
+      batchVersionsSupported = false;
+      return { kind: 'unsupported' };
+    }
+    inspectApiErrorStatus(error);
+    return { kind: 'error' };
+  }
+}
+
+function runSharedPoll(force = false): void {
+  if (polledSubscribers.size === 0) return;
+  if (!force && typeof document !== 'undefined' && document.hidden) return;
+  if (sharedPollInFlight) {
+    if (force) sharedPollQueuedForce = true;
+    return;
+  }
+  sharedPollInFlight = (async () => {
+    const hasVersioned = [...polledSubscribers].some((sub) => sub.canCheckVersion);
+    if (!hasVersioned) {
+      polledSubscribers.forEach((sub) => sub.onTick(null));
+      return;
+    }
+    const result = await fetchAllVersions();
+    if (result.kind === 'error') return;
+    const versions = result.kind === 'ok' ? result.versions : null;
+    polledSubscribers.forEach((sub) => sub.onTick(versions));
+  })().finally(() => {
+    sharedPollInFlight = null;
+    if (sharedPollQueuedForce) {
+      sharedPollQueuedForce = false;
+      runSharedPoll(true);
+    }
+  });
+}
+
+function ensureSharedPollRunning(): void {
+  if (sharedPollTimer === null && typeof window !== 'undefined') {
+    sharedPollTimer = window.setInterval(() => runSharedPoll(false), POLL_INTERVAL_MS);
+  }
+  if (!visibilityBound && typeof document !== 'undefined') {
+    visibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && polledSubscribers.size > 0) runSharedPoll(true);
+    });
+  }
+}
+
+function stopSharedPollIfIdle(): void {
+  if (polledSubscribers.size === 0 && sharedPollTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(sharedPollTimer);
+    sharedPollTimer = null;
+  }
+}
 
 /** Triggers an immediate refresh on all active polling listeners after an out-of-band mutation (e.g. checkout). */
 export function notifyStateMutated(): void {
-  activeRefreshers.forEach((refresh) => refresh());
+  runSharedPoll(true);
 }
 
 /** Reuses an identical request already in flight so many listeners do not multiply server work. */
@@ -225,21 +306,25 @@ export async function get(reference: DatabaseReference): Promise<DataSnapshot> {
 export function onValue(reference: DatabaseReference, onChange: Listener, onError?: (error: Error) => void): () => void {
   let active = true;
   let stopInner: (() => void) | null = null;
-  let timer: number | null = null;
   const clean = cleanPath(reference.path);
 
-  let unregisterRefresher: (() => void) | null = null;
+  let unregisterPoller: (() => void) | null = null;
   const startLegacyPolling = () => {
     let previous: string | undefined;
     let lastVersion: number | null | undefined;
     const root = clean.split('/').slice(0, 2).join('/');
     const canCheckVersion = clean.split('/').length >= 2;
-    const refresh = async () => {
+    const refresh = async (knownVersions: Record<string, number | null> | null = null) => {
       if (typeof document !== 'undefined' && document.hidden && previous !== undefined) return;
       try {
         if (canCheckVersion && previous !== undefined) {
-          const check = await fetchState(reference.path, true);
-          const version = check.versions[root] ?? null;
+          let version: number | null;
+          if (knownVersions !== null) {
+            version = knownVersions[root] ?? null;
+          } else {
+            const check = await fetchState(reference.path, true);
+            version = check.versions[root] ?? null;
+          }
           if (!active || version === lastVersion) return;
         }
         const result = await sharedFetchState(reference.path);
@@ -254,11 +339,18 @@ export function onValue(reference: DatabaseReference, onChange: Listener, onErro
         if (active) onError?.(cause instanceof Error ? cause : new Error('Falha ao carregar os dados do PocketBase.'));
       }
     };
-    const triggerRefresh = () => { void refresh(); };
-    activeRefreshers.add(triggerRefresh);
-    unregisterRefresher = () => activeRefreshers.delete(triggerRefresh);
-    void refresh();
-    timer = window.setInterval(() => void refresh(), 3000);
+    const subscriber: PolledSubscriber = {
+      root,
+      canCheckVersion,
+      onTick: (versions) => { void refresh(versions); },
+    };
+    polledSubscribers.add(subscriber);
+    ensureSharedPollRunning();
+    unregisterPoller = () => {
+      polledSubscribers.delete(subscriber);
+      stopSharedPollIfIdle();
+    };
+    void refresh(null);
   };
 
   if (isFinancePath(clean)) {
@@ -288,8 +380,7 @@ export function onValue(reference: DatabaseReference, onChange: Listener, onErro
 
   return () => {
     active = false;
-    if (timer !== null) window.clearInterval(timer);
-    if (unregisterRefresher) unregisterRefresher();
+    if (unregisterPoller) unregisterPoller();
     if (stopInner) stopInner();
   };
 }

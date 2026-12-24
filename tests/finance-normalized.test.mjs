@@ -588,3 +588,134 @@ test('PocketBase 0.41.1 integration: atomicity, 10-way concurrency (0 HTTP 409),
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('hotel_state_tx.js preserves admin commits, viewer courtesy protection, and viewer cleaning rules without full-blob deep clones', () => {
+  const src = readFileSync(resolve(root, 'pocketbase/pb_hooks/hotel_state_tx.js'), 'utf8');
+  class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+  class BadRequestError extends ApiError { constructor(msg) { super(400, msg); } }
+  class ForbiddenError extends ApiError { constructor(msg) { super(403, msg); } }
+  class FakeRecord {
+    constructor(col, fields = {}) { this._col = col; this._fields = { ...fields }; }
+    get(k) { return this._fields[k]; }
+    getInt(k) { return Number(this._fields[k] ?? 0); }
+    getString(k) { return String(this._fields[k] ?? ''); }
+    set(k, v) { this._fields[k] = v; }
+  }
+  const mod = { exports: {} };
+  new Function('module', 'exports', 'ApiError', 'BadRequestError', 'ForbiddenError', 'Record', src)(
+    mod, mod.exports, ApiError, BadRequestError, ForbiddenError, FakeRecord,
+  );
+  const { validateStateUpdatesAccess, applyHotelStateUpdatesInTx } = mod.exports;
+
+  const makeTxApp = (initialBranches) => {
+    const store = new Map();
+    const queriedRoots = [];
+    for (const [path, { revision, value }] of Object.entries(initialBranches)) {
+      store.set(path, new FakeRecord('hotel_state', { path, revision, value: JSON.stringify(value) }));
+    }
+    const txApp = {
+      findCollectionByNameOrId: (name) => name,
+      findRecordsByFilter: (_col, _filter, _sort, _limit, _offset, params) => {
+        queriedRoots.push(params.path);
+        const rec = store.get(params.path);
+        return rec ? [rec] : [];
+      },
+      save: (rec) => { store.set(rec.getString('path'), rec); },
+    };
+    return { txApp, store, queriedRoots };
+  };
+
+  // 1) Admin commit succeeds without extra reads
+  {
+    const { txApp, store, queriedRoots } = makeTxApp({
+      'erp_geral/recepcao': { revision: 5, value: { stays: { s1: { id: 's1', guestName: 'Ana', dailyMethod: 'pix' } } } },
+    });
+    const updates = { 'erp_geral/recepcao/stays/s1/guestName': 'Ana Maria' };
+    const expected = { 'erp_geral/recepcao': 5 };
+    const roots = validateStateUpdatesAccess('admin', updates, expected);
+    const res = applyHotelStateUpdatesInTx(txApp, 'admin', updates, expected, null, roots);
+    assert.equal(res.changed, 1);
+    assert.equal(store.get('erp_geral/recepcao').getInt('revision'), 6);
+    assert.deepEqual(queriedRoots, ['erp_geral/recepcao']);
+    assert.equal(JSON.parse(store.get('erp_geral/recepcao').get('value')).stays.s1.guestName, 'Ana Maria');
+  }
+
+  // 2) Viewer editing normal stay field does NOT load quartos/limpeza and succeeds
+  {
+    const { txApp, queriedRoots } = makeTxApp({
+      'erp_geral/recepcao': { revision: 2, value: { stays: { s1: { id: 's1', guestName: 'João', dailyMethod: 'cash' } } } },
+    });
+    const updates = { 'erp_geral/recepcao/stays/s1/note': 'Pediu travesseiro extra' };
+    const expected = { 'erp_geral/recepcao': 2 };
+    const roots = validateStateUpdatesAccess('viewer', updates, expected);
+    applyHotelStateUpdatesInTx(txApp, 'viewer', updates, expected, null, roots);
+    assert.deepEqual(queriedRoots, ['erp_geral/recepcao']);
+  }
+
+  // 3) Viewer trying to grant courtesy on stay is blocked
+  {
+    const { txApp } = makeTxApp({
+      'erp_geral/recepcao': { revision: 2, value: { stays: { s1: { id: 's1', guestName: 'João', dailyMethod: 'cash' } } } },
+    });
+    const updates = { 'erp_geral/recepcao/stays/s1/dailyMethod': 'courtesy' };
+    const expected = { 'erp_geral/recepcao': 2 };
+    const roots = validateStateUpdatesAccess('viewer', updates, expected);
+    assert.throws(() => applyHotelStateUpdatesInTx(txApp, 'viewer', updates, expected, null, roots), /cortesias/);
+  }
+
+  // 4) Viewer valid cleaning finish transition succeeds (uses targeted before snapshot)
+  {
+    const { txApp, store } = makeTxApp({
+      'erp_geral/quartos': {
+        revision: 10,
+        value: {
+          rooms: { r1: { id: 'r1', number: '101', cleaningStatus: 'em_limpeza', maintenanceStatus: 'normal' } },
+          cleaningLogs: {},
+        },
+      },
+      'erp_geral/limpeza': {
+        revision: 20,
+        value: {
+          activeRooms: { r1: { taskId: 't1', phase: 'finishing', expiresAt: Date.now() + 60_000 } },
+          tasks: {
+            t1: {
+              id: 't1', roomId: 'r1', roomNumber: '101', camareira: 'Maria',
+              assignedBy: 'Equipe', assignedAt: '2026-12-24T10:00:00Z', date: '2026-12-24',
+              status: 'em_limpeza',
+            },
+          },
+        },
+      },
+    });
+    const updates = {
+      'erp_geral/quartos/rooms/r1/cleaningStatus': 'limpo',
+      'erp_geral/quartos/cleaningLogs/task-t1': { id: 'task-t1', roomId: 'r1', roomNumber: '101', attendant: 'Maria' },
+      'erp_geral/limpeza/tasks/t1/status': 'concluido',
+      'erp_geral/limpeza/tasks/t1/cleaningLogId': 'task-t1',
+      'erp_geral/limpeza/activeRooms/r1': null,
+    };
+    const expected = { 'erp_geral/quartos': 10, 'erp_geral/limpeza': 20 };
+    const roots = validateStateUpdatesAccess('viewer', updates, expected);
+    applyHotelStateUpdatesInTx(txApp, 'viewer', updates, expected, null, roots);
+    assert.equal(JSON.parse(store.get('erp_geral/quartos').get('value')).rooms.r1.cleaningStatus, 'limpo');
+    assert.equal(JSON.parse(store.get('erp_geral/limpeza').get('value')).tasks.t1.status, 'concluido');
+  }
+
+  // 5) Viewer forged cleaningStatus='limpo' without finishing lock is rejected
+  {
+    const { txApp } = makeTxApp({
+      'erp_geral/quartos': {
+        revision: 10,
+        value: {
+          rooms: { r1: { id: 'r1', number: '101', cleaningStatus: 'sujo', maintenanceStatus: 'normal' } },
+          cleaningLogs: {},
+        },
+      },
+      'erp_geral/limpeza': { revision: 20, value: { activeRooms: {}, tasks: {} } },
+    });
+    const updates = { 'erp_geral/quartos/rooms/r1/cleaningStatus': 'limpo' };
+    const expected = { 'erp_geral/quartos': 10 };
+    const roots = validateStateUpdatesAccess('viewer', updates, expected);
+    assert.throws(() => applyHotelStateUpdatesInTx(txApp, 'viewer', updates, expected, null, roots), /transição de limpeza/);
+  }
+});

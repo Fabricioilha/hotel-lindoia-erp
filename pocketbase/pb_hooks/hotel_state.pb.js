@@ -5,6 +5,23 @@ routerAdd("GET", "/api/hotel/me", (event) => {
   return event.json(200, { id: auth.get("id"), role })
 }, $apis.requireAuth())
 
+// Leitura ultraleve de todas as revisões de hotel_state sem carregar blobs JSON de 1+ MB.
+routerAdd("GET", "/api/hotel/state/versions", (event) => {
+  const core = require(__hooks + "/finance_core.js")
+  core.resolveUserRole($app, event.requestInfo().auth)
+  const meta = core.enforceSchemaAndMaintenance($app, event, false)
+  const rows = arrayOf(new DynamicModel({ path: "", revision: 0 }))
+  $app.db().newQuery("SELECT path, revision FROM hotel_state WHERE path LIKE 'erp_geral/%'").all(rows)
+  const versions = {}
+  for (const row of rows) {
+    versions[row.path] = row.revision
+  }
+  if (meta.financeMode === "normalized" && core.hasCollection($app, "finance_entries")) {
+    versions["erp_geral/financeiro"] = Number(meta.schemaVersion || 2)
+  }
+  return event.json(200, { versions })
+}, $apis.requireAuth())
+
 routerAdd("GET", "/api/hotel/state", (event) => {
   const core = require(__hooks + "/finance_core.js")
   const role = core.resolveUserRole($app, event.requestInfo().auth)
@@ -43,16 +60,25 @@ routerAdd("GET", "/api/hotel/state", (event) => {
     return event.json(200, { value, versions: { "erp_geral/financeiro": Number(meta.schemaVersion || 2) } })
   }
 
+  // Para versionOnly=1, consulta apenas o inteiro revision no SQLite sem ler o blob JSON de 1+ MB.
+  if (query.versionOnly && path.split("/").length >= 2) {
+    const revRow = new DynamicModel({ revision: 0 })
+    let rev = null
+    try {
+      $app.db().newQuery("SELECT revision FROM hotel_state WHERE path = {:root} LIMIT 1").bind({ root }).one(revRow)
+      rev = revRow.revision
+    } catch (_) {
+      rev = null
+    }
+    return event.json(200, { value: null, versions: { [root]: rev } })
+  }
+
   // Carrega só os registros necessários em vez de toda a coleção a cada requisição.
   const records = path === "erp_geral"
     ? $app.findRecordsByFilter("hotel_state", "path ~ 'erp_geral/%'", "path", 10000, 0)
     : path === ""
       ? $app.findRecordsByFilter("hotel_state", "", "path", 10000, 0)
       : $app.findRecordsByFilter("hotel_state", "path = {:root}", "", 1, 0, { root })
-  if (query.versionOnly && path.split("/").length >= 2) {
-    const record = records[0]
-    return event.json(200, { value: null, versions: { [root]: record?.getInt("revision") ?? null } })
-  }
   const decodeValue = (record) => {
     const raw = record.get("value")
     if (!raw || typeof raw === "string") return raw ? JSON.parse(raw) : {}

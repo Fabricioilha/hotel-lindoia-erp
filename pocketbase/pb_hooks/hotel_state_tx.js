@@ -211,10 +211,24 @@ const validateStateUpdatesAccess = (role, updates, expected, options) => {
   return roots
 }
 
+const fastUtf8ByteLength = (text) => {
+  if (typeof toBytes === "function") return toBytes(text).length
+  return utf8ByteLength(text)
+}
+
+const cloneSmall = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
+
 const applyHotelStateUpdatesInTx = (txApp, role, updates, expected, sourceHash, roots) => {
   let changed = 0
   const savedSizes = []
   const entries = new Map()
+  const normalizedEntries = Object.entries(updates).map(([path, value]) => [String(path).replace(/^\/+|\/+$/g, ""), value])
+  const isViewer = role !== "admin"
+  const hasCleaningUpdate = isViewer && normalizedEntries.some(([p]) => viewerCleaningPath(p))
+  const stayCourtesyPaths = isViewer
+    ? [...new Set(normalizedEntries.filter(([p]) => p.startsWith("erp_geral/recepcao/stays/")).map(([p]) => p.split("/").slice(0, 4).join("/")))]
+    : []
+
   for (const root of roots) {
     const current = txApp.findRecordsByFilter("hotel_state", "path = {:path}", "", 1, 0, { path: root })[0]
     const version = current?.getInt("revision") ?? null
@@ -225,19 +239,52 @@ const applyHotelStateUpdatesInTx = (txApp, role, updates, expected, sourceHash, 
       throw new ApiError(409, "O ramo contém dados de outra origem.")
     }
     const value = storedValue(current)
-    entries.set(root, { record: current, value, before: JSON.parse(JSON.stringify(value ?? {})) })
+    entries.set(root, { record: current, value, before: null })
   }
-  if (role !== "admin") {
+
+  // Só carrega quartos/limpeza extras para viewer quando a gravação realmente envolve transição de limpeza.
+  if (hasCleaningUpdate) {
     for (const root of ["erp_geral/quartos", "erp_geral/limpeza"]) {
       if (entries.has(root)) continue
       const current = txApp.findRecordsByFilter("hotel_state", "path = {:path}", "", 1, 0, { path: root })[0]
       const value = storedValue(current)
-      entries.set(root, { record: current, value, before: JSON.parse(JSON.stringify(value ?? {})) })
+      entries.set(root, { record: current, value, before: null })
     }
+    // Clona apenas os registros pontuais usados pela validação de limpeza (~2 KB), em vez do blob inteiro (~900 KB).
+    const limpezaEntry = entries.get("erp_geral/limpeza")
+    const quartosEntry = entries.get("erp_geral/quartos")
+    const beforeActiveRooms = cloneSmall(limpezaEntry?.value?.activeRooms ?? {})
+    const taskIdsToSnap = new Set()
+    const logIdsToSnap = new Set()
+    for (const lock of Object.values(beforeActiveRooms || {})) {
+      if (lock && typeof lock === "object" && typeof lock.taskId === "string") taskIdsToSnap.add(lock.taskId)
+    }
+    for (const [p] of normalizedEntries) {
+      const parts = p.split("/")
+      if (parts[1] === "limpeza" && parts[2] === "tasks" && parts[3]) taskIdsToSnap.add(parts[3])
+      if (parts[1] === "quartos" && parts[2] === "cleaningLogs" && parts[3]) logIdsToSnap.add(parts[3])
+    }
+    const beforeTasks = {}
+    const currentTasks = limpezaEntry?.value?.tasks ?? {}
+    for (const tid of taskIdsToSnap) {
+      if (Object.hasOwn(currentTasks, tid)) beforeTasks[tid] = cloneSmall(currentTasks[tid])
+    }
+    if (limpezaEntry) limpezaEntry.before = { activeRooms: beforeActiveRooms, tasks: beforeTasks }
+    const beforeLogs = {}
+    const currentLogs = quartosEntry?.value?.cleaningLogs ?? {}
+    for (const lid of logIdsToSnap) {
+      if (Object.hasOwn(currentLogs, lid)) beforeLogs[lid] = cloneSmall(currentLogs[lid])
+    }
+    if (quartosEntry) quartosEntry.before = { cleaningLogs: beforeLogs }
   }
 
-  for (const [path, value] of Object.entries(updates)) {
-    const normalized = String(path).replace(/^\/+|\/+$/g, "")
+  // Para cortesias em stays (viewer), calcula o resumo antes da mutação sem clonar 1,35 MB de erp_geral/recepcao.
+  const beforeCourtesyByStay = new Map()
+  for (const stayPath of stayCourtesyPaths) {
+    beforeCourtesyByStay.set(stayPath, courtesyFields(stateValue(entries, stayPath, false)))
+  }
+
+  for (const [normalized, value] of normalizedEntries) {
     const root = normalized.split("/").slice(0, 2).join("/")
     const entry = entries.get(root)
     const parts = normalized === root ? [] : normalized.slice(root.length + 1).split("/")
@@ -261,15 +308,14 @@ const applyHotelStateUpdatesInTx = (txApp, role, updates, expected, sourceHash, 
     changed++
   }
 
-  if (role !== "admin") {
-    for (const path of Object.keys(updates)) {
-      const normalized = String(path).replace(/^\/+|\/+$/g, "")
+  if (isViewer) {
+    for (const [normalized] of normalizedEntries) {
       if (viewerCleaningPath(normalized) && !validViewerCleaningWrite(normalized, entries)) {
         throw new ForbiddenError("A transição de limpeza não é válida para este perfil.")
       }
       if (normalized.startsWith("erp_geral/recepcao/stays/")) {
         const stayPath = normalized.split("/").slice(0, 4).join("/")
-        if (courtesyFields(stateValue(entries, stayPath, true)) !== courtesyFields(stateValue(entries, stayPath, false))) {
+        if (beforeCourtesyByStay.get(stayPath) !== courtesyFields(stateValue(entries, stayPath, false))) {
           throw new ForbiddenError("Somente a gerência pode alterar cortesias na hospedagem.")
         }
       }
@@ -286,7 +332,7 @@ const applyHotelStateUpdatesInTx = (txApp, role, updates, expected, sourceHash, 
     record.set("revision", nextRevision)
     if (sourceHash) record.set("source_hash", sourceHash)
     txApp.save(record)
-    savedSizes.push({ path: root, bytes: utf8ByteLength(serialized), revision: nextRevision })
+    savedSizes.push({ path: root, bytes: fastUtf8ByteLength(serialized), revision: nextRevision })
   }
   return { changed, savedSizes }
 }

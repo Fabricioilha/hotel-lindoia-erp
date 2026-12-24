@@ -1088,3 +1088,70 @@ test('saveStay and confirmStayArrival block check-in until the room is clean and
   await reception.saveStay({ ...baseStay, id: 'rot-clean', kind: 'periodo', hours: 4, roomNumber: '101' });
   assert.equal(state.erp_geral.recepcao.stays['rot-clean'].checkoutRequired, true);
 });
+
+test('reordered PocketBase JSON keys on persisted card incomes and card-fee expenses never trigger phantom rewrites on unrelated saves', async () => {
+  // Simulates the exact key ordering produced by PocketBase recordToIncome / recordToExpense + Go json.Marshal
+  const persistedIncome = {
+    id: 'frigobar-sale1',
+    date: '2026-10-25',
+    category: 'Consumo',
+    amount: 20,
+    wallet: 'bank',
+    note: 'Geladeira - Recepção',
+    createdAt: '2026-10-26T05:26:29.936Z',
+    updatedAt: '2026-10-26T05:26:29.936Z',
+    items: [{
+      cardFeeAmount: 0.17,
+      netAmount: 19.83,
+      id: 'frigobar-sale1',
+      description: 'Água × 2',
+      amount: 20,
+      paymentMethod: 'debit',
+      cardFeeRate: 0.87,
+    }],
+  };
+  const persistedCardFee = {
+    id: 'card-fee-frigobar-sale1',
+    dueDate: '2026-10-25',
+    category: 'Taxas da máquina de cartão',
+    plannedAmount: 0.17,
+    paidCash: 0,
+    paidBank: 0.17,
+    note: 'Taxa descontada do recebimento frigobar-sale1. Débito: 0.87%',
+    createdAt: '2026-10-26T05:26:29.936Z',
+    updatedAt: '2026-10-26T05:26:29.936Z',
+    paidDate: '2026-10-25',
+    payments: {
+      'card-fee-frigobar-sale1': {
+        amount: 0.17,
+        dateSource: 'informed',
+        id: 'card-fee-frigobar-sale1',
+        date: '2026-10-25',
+        wallet: 'bank',
+      },
+    },
+    generatedFromIncome: 'frigobar-sale1',
+  };
+  const state = db({
+    cardFeeSchedule: { v1: { effectiveAt: '2026-01-01T00:00:00Z', credit: 3.19, debit: 0.87 } },
+    incomes: { 'frigobar-sale1': persistedIncome },
+    expenses: { 'card-fee-frigobar-sale1': persistedCardFee },
+  });
+  state.erp_geral.frigobar.operations.sales.sale1 = {
+    id: 'sale1',
+    createdAt: '2026-10-26T05:26:29.936Z',
+    settledAt: '2026-10-26T05:26:29.936Z',
+    amount: 20,
+    settlement: 'pago_na_recepcao',
+    paymentMethod: 'cartao_debito',
+    items: [{ productName: 'Água', quantity: 2 }],
+  };
+  const { load, writes } = isolatedDomain(state);
+  const store = load('src/services/financeStore.ts');
+  await store.updateFinance((current) => ({
+    ...current,
+    cashAdjustments: { ...current.cashAdjustments, a1: adjustment(-10, '2026-10-26') },
+  }));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(Object.keys(writes[0]), ['erp_geral/financeiro/cashAdjustments/a1']);
+});

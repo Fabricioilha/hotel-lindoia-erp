@@ -119,10 +119,13 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
     }
   }
   const boardTodayKey = hotelDate(new Date(clock));
+  // Evita consultar /api/checkout (e ler erp_geral inteiro) a cada 60s; atualiza a cada 5 min (incl. virada das 12h) e sempre que boardStays muda.
+  const checkoutPollBucket = Math.floor(clock / 300_000);
   useEffect(() => {
     const controller = new AbortController();
+    const now = new Date();
     const alertsRequest = userRole === 'admin'
-      ? managerCheckoutAlerts(new Date(clock))
+      ? managerCheckoutAlerts(now)
       : checkoutQuery<CheckoutAlert[]>('', controller.signal);
     void alertsRequest.then((alerts) => {
       if (!controller.signal.aborted) setCheckoutResult({ date: boardTodayKey, alerts });
@@ -130,7 +133,7 @@ export function Dashboard({ userRole, onLogout }: DashboardProps) {
       if (!controller.signal.aborted) setCheckoutResult({ date: boardTodayKey, alerts: null });
     });
     return () => controller.abort();
-  }, [clock, userRole, boardStays, boardTodayKey]);
+  }, [checkoutPollBucket, userRole, boardStays, boardTodayKey]);
   const checkoutToday = checkoutResult?.date === boardTodayKey ? checkoutResult : null;
   const checkoutAlerts = checkoutToday?.alerts;
   const checkoutAlertsByRoom = new Map(checkoutAlerts?.map((alert) => [alert.roomNumber.trim(), alert]));

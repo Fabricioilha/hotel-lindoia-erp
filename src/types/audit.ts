@@ -1,4 +1,5 @@
 import { pb } from '../config/pocketbase';
+import { canonicalJson } from '../services/canonicalJson';
 
 export type AuditAction = 'criado' | 'alterado' | 'excluido';
 
@@ -26,7 +27,7 @@ export function buildAuditEvents(operationId: string, occurredAt: string, bucket
     recordIds.forEach((recordId) => {
       const previous = bucket.before[recordId];
       const next = bucket.after[recordId];
-      if (JSON.stringify(previous) === JSON.stringify(next)) return;
+      if (canonicalJson(previous) === canonicalJson(next)) return;
       const action: AuditAction = previous === undefined ? 'criado' : next === undefined ? 'excluido' : 'alterado';
       const id = `${operationId}-${Object.keys(events).length}`;
       events[id] = { id, action, entity: bucket.entity, recordId, actorUid, occurredAt };

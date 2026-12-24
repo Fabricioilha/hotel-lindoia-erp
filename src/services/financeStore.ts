@@ -1,4 +1,5 @@
 import { withCardFees } from './cardFees';
+import { canonicalJson } from './canonicalJson';
 import { existingStayReceipts, withReceiptPaymentMethod } from './stayReceipts';
 import { validatePayrollAdvances } from './payrollAdvances';
 import {
@@ -106,6 +107,27 @@ const OPERATIONAL_PATHS = {
   movements: 'erp_geral/estoque/movements', reservations: 'erp_geral/quartos/reservations',
 };
 
+// Lê erp_geral/recepcao uma única vez em vez de 3 requisições paralelas para o mesmo blob de 1,35 MB.
+async function fetchOperationalSourcesSnapshot(): Promise<Record<string, unknown>> {
+  const [recepcaoSnap, salesSnap, collectionsSnap, movementsSnap, reservationsSnap] = await Promise.all([
+    get(ref(db, 'erp_geral/recepcao')),
+    get(ref(db, OPERATIONAL_PATHS.sales)),
+    get(ref(db, OPERATIONAL_PATHS.reservationCollections)),
+    get(ref(db, OPERATIONAL_PATHS.movements)),
+    get(ref(db, OPERATIONAL_PATHS.reservations)),
+  ]);
+  const recepcao = (recepcaoSnap.val() ?? {}) as Record<string, unknown>;
+  return {
+    stays: recepcao.stays ?? {},
+    roomCharges: recepcao.roomCharges ?? {},
+    cashOuts: recepcao.cashOuts ?? {},
+    sales: salesSnap.val() ?? {},
+    reservationCollections: collectionsSnap.val() ?? {},
+    movements: movementsSnap.val() ?? {},
+    reservations: reservationsSnap.val() ?? {},
+  };
+}
+
 function financeView(
   values: Record<string, unknown>,
   includeOperations: boolean,
@@ -169,11 +191,10 @@ export async function loadFinanceForMonth(month: string): Promise<FinanceData> {
   financeMonthRange(month);
   // Opening and closing balances require the complete history, including payments on bills due in other months.
   if (await isNormalizedFinanceActive()) {
-    const [snapshot, opSnapshots] = await Promise.all([
+    const [snapshot, opEntries] = await Promise.all([
       loadNormalizedFinanceSnapshot({ includeAudit: false, includeSummaries: true }),
-      Promise.all(Object.entries(OPERATIONAL_PATHS).map(([, location]) => get(ref(db, location)))),
+      fetchOperationalSourcesSnapshot(),
     ]);
-    const opEntries = Object.fromEntries(Object.keys(OPERATIONAL_PATHS).map((key, index) => [key, opSnapshots[index].val() ?? {}]));
     const view = financeView({ ...snapshot.data, ...opEntries }, true);
     return { ...view, monthlySummaries: snapshot.summaries };
   }
@@ -343,24 +364,23 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   const occurredAt = new Date().toISOString();
   const normalizedActive = await isNormalizedFinanceActive();
   const keys = ['cardStatements', 'creditCards', 'vaultConfig', 'cashEnvelopes', 'vaultTransfers', 'cashCollectionAcks', 'cardFeeSchedule', 'cashAdjustments', 'incomes', 'expenses', 'transfers', 'payroll', 'openingBalances', 'incomeCategories', 'expenseCategories', 'suppressed', 'deletions', 'categoryAliases'] as const;
-  const sourcePaths = Object.entries(OPERATIONAL_PATHS);
   let raw: Record<string, unknown>;
   if (normalizedActive) {
-    const [financeSnap, sourceSnapshots] = await Promise.all([
+    const [financeSnap, opEntries] = await Promise.all([
       loadNormalizedFinanceSnapshot({ includeAudit: false, includeSummaries: false }),
-      Promise.all(sourcePaths.map(([, location]) => get(ref(db, location)))),
+      fetchOperationalSourcesSnapshot(),
     ]);
     raw = {
       ...financeSnap.data,
-      ...Object.fromEntries(sourcePaths.map(([key], index) => [key, sourceSnapshots[index].val() ?? {}])),
+      ...opEntries,
     };
   } else {
-    const [snapshots, sourceSnapshots] = await Promise.all([
+    const [snapshots, opEntries] = await Promise.all([
       Promise.all(keys.map((key) => get(ref(db, `erp_geral/financeiro/${key}`)))),
-      Promise.all(sourcePaths.map(([, location]) => get(ref(db, location)))),
+      fetchOperationalSourcesSnapshot(),
     ]);
     raw = { ...Object.fromEntries(keys.map((key, index) => [key, snapshots[index].val() ?? {}])),
-      ...Object.fromEntries(sourcePaths.map(([key], index) => [key, sourceSnapshots[index].val() ?? {}])) };
+      ...opEntries };
   }
   // The editor sees the same source-only entries as the cash-flow screen; unchanged derived entries are never copied.
   const current = financeView(raw, true);
@@ -369,11 +389,11 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   const paymentDate = financeDateKeyFromTimestamp(occurredAt);
   Object.entries(next.incomes).forEach(([id, entry]) => {
     if (/^(recepcao-|room-charge-|frigobar-|minibar-|reservation-)/.test(id)
-      && JSON.stringify(entry) !== JSON.stringify(current.incomes[id])) next.incomes[id] = { ...entry, operationalOverride: true };
+      && canonicalJson(entry) !== canonicalJson(current.incomes[id])) next.incomes[id] = { ...entry, operationalOverride: true };
   });
   Object.entries(next.expenses).forEach(([id, entry]) => {
     const previous = current.expenses[id];
-    if (JSON.stringify(entry) === JSON.stringify(previous)) return;
+    if (canonicalJson(entry) === canonicalJson(previous)) return;
     if (id.startsWith('caixa-') && (raw.cashOuts as Record<string, unknown>)[id.slice('caixa-'.length)]) {
       const stripLinkMeta = (item: typeof entry | undefined) => {
         if (!item) return null;
@@ -381,22 +401,22 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
         void _inv; void _cb; void _u; void _o;
         return rest;
       };
-      if (JSON.stringify(stripLinkMeta(entry)) !== JSON.stringify(stripLinkMeta(previous))) {
+      if (canonicalJson(stripLinkMeta(entry)) !== canonicalJson(stripLinkMeta(previous))) {
         throw new Error('Esta despesa pertence a uma saída do plantão. Corrija a saída pelo formulário próprio para atualizar o caixa e o financeiro juntos.');
       }
       // Linking a supplier invoice only enriches categoryBreakdown/invoiceId; keep operationalOverride false so cashOut edits still sync.
       next.expenses[id] = { ...entry, operationalOverride: previous?.operationalOverride };
       return;
     }
-    if (JSON.stringify(entry.payments) === JSON.stringify(previous?.payments)) {
+    if (canonicalJson(entry.payments) === canonicalJson(previous?.payments)) {
       next.expenses[id] = withExpensePaymentTotals(previous, entry, entry.paidDate || paymentDate, operationId);
     }
     if (/^(stock-entry-|caixa-|recepcao-)/.test(id)) next.expenses[id] = { ...next.expenses[id], operationalOverride: true };
   });
   Object.entries(next.payroll).forEach(([id, entry]) => {
     const previous = current.payroll[id];
-    if (JSON.stringify(entry) === JSON.stringify(previous)) return;
-    if (JSON.stringify(entry.payments) === JSON.stringify(previous?.payments)) {
+    if (canonicalJson(entry) === canonicalJson(previous)) return;
+    if (canonicalJson(entry.payments) === canonicalJson(previous?.payments)) {
       next.payroll[id] = withPayrollPaymentTotals(previous, entry, entry.paidDate || paymentDate, operationId);
     }
   });
@@ -404,7 +424,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   validateCardStatements(next);
   validatePayrollAdvances(next);
   for (const [id, rate] of Object.entries(current.cardFeeSchedule ?? {})) {
-    if (JSON.stringify(next.cardFeeSchedule?.[id]) !== JSON.stringify(rate)) throw new Error('O histórico das taxas não pode ser alterado. Cadastre uma nova taxa.');
+    if (canonicalJson(next.cardFeeSchedule?.[id]) !== canonicalJson(rate)) throw new Error('O histórico das taxas não pode ser alterado. Cadastre uma nova taxa.');
   }
   for (const rate of Object.values(next.cardFeeSchedule ?? {})) {
     if (!Number.isFinite(Date.parse(rate.effectiveAt)) || [rate.credit, rate.debit].some((value) => !Number.isFinite(value) || value < 0 || value >= 100)) throw new Error('Informe taxas de cartão entre 0 e 99,99%.');
@@ -415,7 +435,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     ids.forEach((id) => {
       const previous = before?.[id];
       const value = after?.[id];
-      if (JSON.stringify(previous) === JSON.stringify(value)) return;
+      if (canonicalJson(previous) === canonicalJson(value)) return;
       updates[`erp_geral/financeiro/${path}/${id}`] = value ?? null;
     });
   };
@@ -425,20 +445,21 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   changedRecords('cashEnvelopes', current.cashEnvelopes, next.cashEnvelopes);
   changedRecords('vaultTransfers', current.vaultTransfers, next.vaultTransfers);
   changedRecords('cashCollectionAcks', current.cashCollectionAcks, next.cashCollectionAcks);
-  if (JSON.stringify(current.vaultConfig ?? null) !== JSON.stringify(next.vaultConfig ?? null)) {
+  if (canonicalJson(current.vaultConfig ?? null) !== canonicalJson(next.vaultConfig ?? null)) {
     updates['erp_geral/financeiro/vaultConfig'] = next.vaultConfig ?? null;
   }
   changedRecords('cashAdjustments', current.cashAdjustments, next.cashAdjustments);
   changedRecords('incomes', current.incomes, next.incomes);
   changedRecords('expenses', current.expenses, next.expenses);
   // Materialize card snapshots and their expenses when the manager saves finance.
+  // Use canonicalJson so PocketBase key ordering never causes thousands of phantom rewrites!
   const persistedIncomes = (raw.incomes ?? {}) as FinanceData['incomes'];
   const persistedExpenses = (raw.expenses ?? {}) as FinanceData['expenses'];
   for (const entry of Object.values(next.incomes)) {
-    if (entry.items?.some((item) => item.cardFeeRate !== undefined) && JSON.stringify(persistedIncomes[entry.id]) !== JSON.stringify(entry)) updates[`erp_geral/financeiro/incomes/${entry.id}`] = entry;
+    if (entry.items?.some((item) => item.cardFeeRate !== undefined) && canonicalJson(persistedIncomes[entry.id]) !== canonicalJson(entry)) updates[`erp_geral/financeiro/incomes/${entry.id}`] = entry;
   }
   for (const entry of Object.values(next.expenses)) {
-    if (entry.generatedFromIncome && JSON.stringify(persistedExpenses[entry.id]) !== JSON.stringify(entry)) updates[`erp_geral/financeiro/expenses/${entry.id}`] = entry;
+    if (entry.generatedFromIncome && canonicalJson(persistedExpenses[entry.id]) !== canonicalJson(entry)) updates[`erp_geral/financeiro/expenses/${entry.id}`] = entry;
   }
   for (const entry of Object.values(persistedExpenses)) {
     if (entry.generatedFromIncome && !next.expenses[entry.id]) updates[`erp_geral/financeiro/expenses/${entry.id}`] = null;
@@ -451,7 +472,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     for (const receipt of Object.values(sourceReceipts)) {
       const previous = current.incomes[receipt.id];
       const edited = next.incomes[receipt.id];
-      if (!edited || JSON.stringify(previous) === JSON.stringify(edited)) continue;
+      if (!edited || canonicalJson(previous) === canonicalJson(edited)) continue;
       const items = edited.items ?? [];
       if (items.length === 0) throw new Error('Informe ao menos uma forma de pagamento.');
       if (!initialized) {
@@ -485,7 +506,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     if (receiptsChanged) updates[`erp_geral/recepcao/stays/${source.id}/lastReceiptAt`] = Object.values(sourceReceipts)
       .filter((receipt) => !source.voidedPayments?.[receipt.id]).map((receipt) => receipt.receivedAt).sort().at(-1) ?? null;
     for (const key of ['dailyMethod', 'dailySplit', 'breakfastMethod', 'breakfastSplit', 'taxMethod', 'taxSplit', 'extras', 'renewals'] as const) {
-      if (JSON.stringify(source[key]) !== JSON.stringify(updatedMethods[key])) updates[`erp_geral/recepcao/stays/${source.id}/${key}`] = updatedMethods[key] ?? null;
+      if (canonicalJson(source[key]) !== canonicalJson(updatedMethods[key])) updates[`erp_geral/recepcao/stays/${source.id}/${key}`] = updatedMethods[key] ?? null;
     }
   }
   for (const charge of Object.values((raw.roomCharges ?? {}) as Record<string, import('../types/reception').RoomCharge>)) {
@@ -494,7 +515,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
     for (const [paymentId, payment] of Object.entries(charge.payments ?? {})) {
       const id = `room-charge-${charge.id}-${paymentId}`;
       const edited = next.incomes[id];
-      if (!edited || JSON.stringify(current.incomes[id]) === JSON.stringify(edited)) continue;
+      if (!edited || canonicalJson(current.incomes[id]) === canonicalJson(edited)) continue;
       const items = edited.items ?? [];
       if (items.length !== 1) throw new Error('Edite o pagamento do adicional usando uma única forma de pagamento.');
       newPayments[paymentId] = { ...payment, method: items[0].paymentMethod, amount: edited.amount };
@@ -513,7 +534,7 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
       throw new Error('Os pagamentos não podem ultrapassar o valor do adicional.');
     }
     for (const [paymentId, payment] of Object.entries(newPayments)) {
-      if (JSON.stringify(payment) !== JSON.stringify(charge.payments?.[paymentId])) updates[`erp_geral/recepcao/roomCharges/${charge.id}/payments/${paymentId}`] = payment;
+      if (canonicalJson(payment) !== canonicalJson(charge.payments?.[paymentId])) updates[`erp_geral/recepcao/roomCharges/${charge.id}/payments/${paymentId}`] = payment;
     }
   }
   changedRecords('transfers', current.transfers, next.transfers);
@@ -522,9 +543,9 @@ async function commitFinanceUpdate(update: (current: FinanceData) => FinanceData
   changedRecords('deletions', current.deletions, next.deletions);
   changedRecords('categoryAliases/income', current.categoryAliases?.income, next.categoryAliases?.income);
   changedRecords('categoryAliases/expense', current.categoryAliases?.expense, next.categoryAliases?.expense);
-  if (JSON.stringify(current.openingBalances) !== JSON.stringify(next.openingBalances)) updates['erp_geral/financeiro/openingBalances'] = next.openingBalances;
-  if (JSON.stringify(current.incomeCategories) !== JSON.stringify(next.incomeCategories)) updates['erp_geral/financeiro/incomeCategories'] = next.incomeCategories;
-  if (JSON.stringify(current.expenseCategories) !== JSON.stringify(next.expenseCategories)) updates['erp_geral/financeiro/expenseCategories'] = next.expenseCategories;
+  if (canonicalJson(current.openingBalances) !== canonicalJson(next.openingBalances)) updates['erp_geral/financeiro/openingBalances'] = next.openingBalances;
+  if (canonicalJson(current.incomeCategories) !== canonicalJson(next.incomeCategories)) updates['erp_geral/financeiro/incomeCategories'] = next.incomeCategories;
+  if (canonicalJson(current.expenseCategories) !== canonicalJson(next.expenseCategories)) updates['erp_geral/financeiro/expenseCategories'] = next.expenseCategories;
 
   const auditEvents = buildAuditEvents(operationId, occurredAt, [
     { entity: 'cash-adjustment', before: current.cashAdjustments ?? {}, after: next.cashAdjustments ?? {} },
